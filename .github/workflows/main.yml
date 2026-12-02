@@ -14,6 +14,7 @@ jobs:
   build:
     name: Build Android APK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Source Code
@@ -27,7 +28,7 @@ jobs:
 
       - name: Verify Android SDK
         run: |
-          echo "Android SDK Location: $ANDROID_HOME"
+          echo "Android SDK: $ANDROID_HOME"
           ls "$ANDROID_HOME/platforms"
 
       - name: Configure Android SDK
@@ -38,16 +39,48 @@ jobs:
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
-            echo "ERROR: GOOGLE_SERVICES_JSON secret is missing"
+          mkdir -p app
+
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ -f "app/google-services.json" ]; then
+            echo "Using existing Firebase configuration"
+          else
+            echo "::error::GOOGLE_SERVICES_JSON secret is missing"
             exit 1
           fi
 
-          mkdir -p app
-          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-
           python3 -m json.tool app/google-services.json > /dev/null
-          echo "Firebase configuration created successfully"
+          echo "Firebase configuration successful"
+
+      - name: Validate Firebase Package
+        run: |
+          python3 - <<'PY'
+          import json
+
+          with open("app/google-services.json") as f:
+              data = json.load(f)
+
+          expected_project = "kingdom-walker-dc2e9"
+          expected_package = "com.aistudio.stepkingdom.rkvmqz"
+
+          project = data.get("project_info", {}).get("project_id")
+
+          packages = [
+              client.get("client_info", {})
+              .get("android_client_info", {})
+              .get("package_name")
+              for client in data.get("client", [])
+          ]
+
+          if project != expected_project:
+              raise SystemExit("ERROR: Firebase project ID mismatch")
+
+          if expected_package not in packages:
+              raise SystemExit("ERROR: Firebase package name mismatch")
+
+          print("Firebase project and package validated successfully")
+          PY
 
       - name: Generate Debug Keystore
         run: |
@@ -55,7 +88,6 @@ jobs:
 
           if [ ! -f "$HOME/.android/debug.keystore" ]; then
             keytool -genkeypair \
-              -v \
               -keystore "$HOME/.android/debug.keystore" \
               -storepass android \
               -alias androiddebugkey \
@@ -66,6 +98,20 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+          cp "$HOME/.android/debug.keystore" \
+             "$GITHUB_WORKSPACE/debug.keystore"
+
+          echo "Debug keystore copied successfully"
+
+      - name: Verify Debug Keystore
+        run: |
+          test -f "$GITHUB_WORKSPACE/debug.keystore"
+
+          keytool -list \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -storepass android \
+            -alias androiddebugkey
+
       - name: Setup Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -75,10 +121,20 @@ jobs:
         run: gradle --version
 
       - name: Generate Firebase Resources
-        run: gradle :app:processDebugGoogleServices --stacktrace
+        run: |
+          gradle :app:processDebugGoogleServices --stacktrace
+
+      - name: Validate Debug Signing
+        run: |
+          gradle :app:validateSigningDebug --stacktrace
 
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        run: |
+          gradle :app:assembleDebug --stacktrace
+
+      - name: Verify Generated APK
+        run: |
+          ls -lh app/build/outputs/apk/debug/
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
