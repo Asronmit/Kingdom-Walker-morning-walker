@@ -3,18 +3,27 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Global default-deny safety net
+    // =========================================================================
+    // GLOBAL DEFAULT-DENY SAFETY NET
+    // Every path not explicitly matched and authorized below is denied.
+    // =========================================================================
     match /{document=**} {
       allow read, write: if false;
     }
 
-    // --- GLOBAL PRIMITIVE HELPERS ---
+    // =========================================================================
+    // PRIMITIVE AUTH & VALIDATION HELPERS
+    // =========================================================================
     function isSignedIn() {
       return request.auth != null;
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
     }
 
     function isValidId(id) {
@@ -37,89 +46,91 @@ service cloud.firestore {
       return (val is int || val is float) && val >= 0;
     }
 
-    // --- ENTITY VALIDATION BLUEPRINTS ---
+    // =========================================================================
+    // STRICT ENTITY VALIDATORS
+    // =========================================================================
 
-    function isValidUserProfile(data) {
+    function isValidUserIdentityAndCosmetics(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
              data.kingdomName is string && data.kingdomName.size() >= 2 && data.kingdomName.size() <= 40 &&
-             (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
-             (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
-             (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 60)) &&
-             (!('bannerColor' in data) || (data.bannerColor is string && data.bannerColor.size() <= 30)) &&
-             (!('bannerEmblem' in data) || (data.bannerEmblem is string && data.bannerEmblem.size() <= 40)) &&
+             (data.get('email', null) == null || (data.email is string && data.email.size() <= 160)) &&
+             (data.get('phoneNumber', null) == null || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
+             data.get('avatarId', '') is string && data.get('avatarId', '').size() <= 60 &&
+             data.get('bannerColor', '') is string && data.get('bannerColor', '').size() <= 30 &&
+             data.get('bannerEmblem', '') is string && data.get('bannerEmblem', '').size() <= 40 &&
+             data.get('country', '') is string && data.get('country', '').size() <= 80 &&
+             data.get('state', '') is string && data.get('state', '').size() <= 80 &&
+             data.get('city', '') is string && data.get('city', '').size() <= 80 &&
+             data.get('platform', 'android') in ['android', 'ios'] &&
+             data.get('hideHomeZone', true) is bool &&
+             data.get('safetyWarningsEnabled', true) is bool &&
+             data.get('notificationsEnabled', true) is bool &&
+             data.get('darkModeEnabled', true) is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isZeroInitializedUserProfile(data) {
+      return data.level == 1 &&
+             data.xp == 0 &&
+             data.get('coins', 0) == 0 &&
+             data.get('cashBalance', 0) == 0 &&
+             data.get('totalCashEarned', 0) == 0 &&
+             data.get('claimedMilestoneKeys', []).size() == 0 &&
+             data.get('shields', 0) == 0 &&
+             data.get('totalSteps', 0) == 0 &&
+             data.get('todaySteps', 0) == 0 &&
+             data.get('todayDistanceMeters', 0) == 0 &&
+             data.get('todayCalories', 0) == 0 &&
+             data.get('todayDurationSec', 0) == 0 &&
+             data.get('totalAreaSqM', 0) == 0 &&
+             data.get('territoryCount', 0) == 0 &&
+             data.get('battlesWon', 0) == 0 &&
+             data.get('battlesLost', 0) == 0 &&
+             data.get('streakDays', 0) == 0 &&
+             data.get('lastDailyRewardDay', 0) == 0 &&
+             data.get('lastDailyRewardEpochDay', 0) == 0 &&
+             data.get('subscriptionActive', false) == false &&
+             data.get('subscriptionTier', 'FREE') == 'FREE' &&
+             data.get('subscriptionPlan', '') == '' &&
+             data.get('subscriptionExpiresAtMillis', 0) == 0 &&
+             data.get('adsWatchedToday', 0) == 0 &&
+             data.get('lastAdWatchEpochDay', 0) == 0 &&
+             data.get('lastAdWatchAtMillis', 0) == 0 &&
+             data.get('allianceId', null) == null;
+    }
+
+    function isValidKingdom(data) {
+      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
+             data.ownerDisplayName is string && data.ownerDisplayName.size() >= 1 && data.ownerDisplayName.size() <= 80 &&
+             data.kingdomName is string && data.kingdomName.size() >= 2 && data.kingdomName.size() <= 40 &&
+             data.get('avatarId', '') is string && data.get('avatarId', '').size() <= 60 &&
+             data.get('bannerColor', '') is string && data.get('bannerColor', '').size() <= 30 &&
+             data.get('bannerEmblem', '') is string && data.get('bannerEmblem', '').size() <= 40 &&
              data.level is int && data.level >= 1 && data.level <= 500 &&
              data.xp is int && data.xp >= 0 && data.xp <= 100000000 &&
-             (!('coins' in data) || (data.coins is int && data.coins >= 0 && data.coins <= 100000000)) &&
-             (!('shields' in data) || (data.shields is int && data.shields >= 0 && data.shields <= 10000)) &&
-             (!('totalSteps' in data) || (data.totalSteps is int && data.totalSteps >= 0)) &&
-             (!('todaySteps' in data) || (data.todaySteps is int && data.todaySteps >= 0)) &&
-             (!('todayDistanceMeters' in data) || isNonNegNumber(data.todayDistanceMeters)) &&
-             (!('todayCalories' in data) || (data.todayCalories is int && data.todayCalories >= 0)) &&
-             (!('todayDurationSec' in data) || (data.todayDurationSec is int && data.todayDurationSec >= 0)) &&
-             (!('totalAreaSqM' in data) || isNonNegNumber(data.totalAreaSqM)) &&
-             (!('territoryCount' in data) || (data.territoryCount is int && data.territoryCount >= 0)) &&
-             (!('battlesWon' in data) || (data.battlesWon is int && data.battlesWon >= 0)) &&
-             (!('battlesLost' in data) || (data.battlesLost is int && data.battlesLost >= 0)) &&
-             (!('streakDays' in data) || (data.streakDays is int && data.streakDays >= 0 && data.streakDays <= 10000)) &&
-             (!('lastDailyRewardDay' in data) || (data.lastDailyRewardDay is int && data.lastDailyRewardDay >= 0 && data.lastDailyRewardDay <= 7)) &&
-             (!('lastDailyRewardEpochDay' in data) || (data.lastDailyRewardEpochDay is int && data.lastDailyRewardEpochDay >= 0)) &&
-             (!('hideHomeZone' in data) || data.hideHomeZone is bool) &&
-             (!('safetyWarningsEnabled' in data) || data.safetyWarningsEnabled is bool) &&
-             (!('notificationsEnabled' in data) || data.notificationsEnabled is bool) &&
-             (!('darkModeEnabled' in data) || data.darkModeEnabled is bool) &&
-             (!('demoModeEnabled' in data) || data.demoModeEnabled is bool) &&
-             (!('allianceId' in data) || data.allianceId == null || (data.allianceId is string && data.allianceId.size() <= 128)) &&
-             (!('country' in data) || (data.country is string && data.country.size() <= 80)) &&
-             (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
-             (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
+             data.get('country', '') is string && data.get('country', '').size() <= 80 &&
+             data.get('state', '') is string && data.get('state', '').size() <= 80 &&
+             data.get('city', '') is string && data.get('city', '').size() <= 80 &&
+             data.publicVisible is bool &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
 
-    function isValidWalkingSession(data) {
-      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-             data.steps is int && data.steps >= 0 && data.steps <= 250000 &&
-             isNonNegNumber(data.distanceMeters) &&
-             data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
-             (!('calories' in data) || (data.calories is int && data.calories >= 0 && data.calories <= 50000)) &&
-             (!('avgSpeedMps' in data) || isNonNegNumber(data.avgSpeedMps)) &&
-             (!('maxSpeedMps' in data) || isNonNegNumber(data.maxSpeedMps)) &&
-             (!('capturedAreaSqM' in data) || isNonNegNumber(data.capturedAreaSqM)) &&
-             (!('loopClosed' in data) || data.loopClosed is bool) &&
-             data.antiCheatStatus in ['VERIFIED', 'FLAGGED', 'DEMO'] &&
-             (!('simulated' in data) || data.simulated is bool) &&
-             (!('routePoints' in data) || (data.routePoints is list && data.routePoints.size() <= 250 && (data.routePoints.size() == 0 || data.routePoints[0] is map))) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
-    }
-
-    function isValidDailyChallenge(data) {
-      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-             data.title is string && data.title.size() >= 1 && data.title.size() <= 100 &&
-             (!('description' in data) || (data.description is string && data.description.size() <= 240)) &&
-             (!('category' in data) || (data.category is string && data.category.size() <= 40)) &&
-             data.targetValue is int && data.targetValue >= 1 && data.targetValue <= 1000000 &&
-             data.currentValue is int && data.currentValue >= 0 && data.currentValue <= 10000000 &&
-             (!('rewardXp' in data) || (data.rewardXp is int && data.rewardXp >= 0 && data.rewardXp <= 100000)) &&
-             (!('rewardCoins' in data) || (data.rewardCoins is int && data.rewardCoins >= 0 && data.rewardCoins <= 100000)) &&
-             data.claimed is bool &&
-             data.periodType in ['DAILY', 'WEEKLY'] &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
-    }
-
-    function isValidUserAchievement(data) {
-      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
-             data.badgeKey is string && data.badgeKey.size() >= 1 && data.badgeKey.size() <= 60 &&
-             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
-             (!('description' in data) || (data.description is string && data.description.size() <= 240)) &&
-             data.unlocked is bool &&
-             data.progress is int && data.progress >= 0 &&
-             data.target is int && data.target >= 1 &&
-             (!('rewardXp' in data) || (data.rewardXp is int && data.rewardXp >= 0 && data.rewardXp <= 100000)) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
+    function isZeroInitializedKingdom(data) {
+      return data.level == 1 &&
+             data.xp == 0 &&
+             data.get('totalSteps', 0) == 0 &&
+             data.get('weeklySteps', 0) == 0 &&
+             data.get('monthlySteps', 0) == 0 &&
+             data.get('totalAreaSqM', 0) == 0 &&
+             data.get('territoryCount', 0) == 0 &&
+             data.get('battlesWon', 0) == 0 &&
+             data.get('battlesLost', 0) == 0 &&
+             data.get('population', 100) == 100 &&
+             data.get('strength', 100) == 100 &&
+             data.get('allianceId', null) == null;
     }
 
     function isValidGameNotification(data) {
@@ -132,219 +143,104 @@ service cloud.firestore {
              isValidTimestamp(data.updatedAt);
     }
 
-    function isValidKingdom(data) {
-      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
-             data.ownerDisplayName is string && data.ownerDisplayName.size() >= 1 && data.ownerDisplayName.size() <= 80 &&
-             data.kingdomName is string && data.kingdomName.size() >= 2 && data.kingdomName.size() <= 40 &&
-             (!('avatarId' in data) || (data.avatarId is string && data.avatarId.size() <= 60)) &&
-             (!('bannerColor' in data) || (data.bannerColor is string && data.bannerColor.size() <= 30)) &&
-             (!('bannerEmblem' in data) || (data.bannerEmblem is string && data.bannerEmblem.size() <= 40)) &&
-             data.level is int && data.level >= 1 && data.level <= 500 &&
-             data.xp is int && data.xp >= 0 && data.xp <= 100000000 &&
-             (!('totalSteps' in data) || (data.totalSteps is int && data.totalSteps >= 0)) &&
-             (!('weeklySteps' in data) || (data.weeklySteps is int && data.weeklySteps >= 0)) &&
-             (!('monthlySteps' in data) || (data.monthlySteps is int && data.monthlySteps >= 0)) &&
-             (!('totalAreaSqM' in data) || isNonNegNumber(data.totalAreaSqM)) &&
-             (!('territoryCount' in data) || (data.territoryCount is int && data.territoryCount >= 0)) &&
-             (!('battlesWon' in data) || (data.battlesWon is int && data.battlesWon >= 0)) &&
-             (!('battlesLost' in data) || (data.battlesLost is int && data.battlesLost >= 0)) &&
-             (!('population' in data) || (data.population is int && data.population >= 0)) &&
-             (!('strength' in data) || (data.strength is int && data.strength >= 0)) &&
-             (!('country' in data) || (data.country is string && data.country.size() <= 80)) &&
-             (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
-             (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
-             (!('allianceId' in data) || data.allianceId == null || (data.allianceId is string && data.allianceId.size() <= 128)) &&
-             data.publicVisible is bool &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
-    }
-
-    function isValidTerritory(data) {
-      return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
-             data.kingdomId is string && data.kingdomId.size() >= 1 && data.kingdomId.size() <= 128 &&
-             data.kingdomName is string && data.kingdomName.size() >= 2 && data.kingdomName.size() <= 40 &&
-             (!('ownerLevel' in data) || (data.ownerLevel is int && data.ownerLevel >= 1 && data.ownerLevel <= 500)) &&
-             isNonNegNumber(data.areaSqM) &&
-             (!('stepsUsed' in data) || (data.stepsUsed is int && data.stepsUsed >= 0)) &&
-             (!('distanceMeters' in data) || isNonNegNumber(data.distanceMeters)) &&
-             (!('centerLat' in data) || ((data.centerLat is int || data.centerLat is float) && data.centerLat >= -90 && data.centerLat <= 90)) &&
-             (!('centerLng' in data) || ((data.centerLng is int || data.centerLng is float) && data.centerLng >= -180 && data.centerLng <= 180)) &&
-             data.polygonPoints is list && data.polygonPoints.size() >= 3 && data.polygonPoints.size() <= 120 && data.polygonPoints[0] is map &&
-             (!('walkingSessionId' in data) || (data.walkingSessionId is string && data.walkingSessionId.size() <= 128)) &&
-             data.status in ['CLAIMED', 'CONTESTED'] &&
-             (!('lastBattleId' in data) || data.lastBattleId == null || (data.lastBattleId is string && data.lastBattleId.size() <= 128)) &&
-             (!('simulated' in data) || data.simulated is bool) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
-    }
-
-    function isValidBattle(data) {
-      return data.attackerId is string && data.attackerId.size() >= 1 && data.attackerId.size() <= 128 &&
-             (!('attackerName' in data) || (data.attackerName is string && data.attackerName.size() <= 80)) &&
-             (!('attackerKingdomName' in data) || (data.attackerKingdomName is string && data.attackerKingdomName.size() <= 40)) &&
-             (!('attackerAvatarId' in data) || (data.attackerAvatarId is string && data.attackerAvatarId.size() <= 60)) &&
-             (!('attackerLevel' in data) || (data.attackerLevel is int && data.attackerLevel >= 1 && data.attackerLevel <= 500)) &&
-             data.defenderId is string && data.defenderId.size() >= 1 && data.defenderId.size() <= 128 &&
-             (!('defenderName' in data) || (data.defenderName is string && data.defenderName.size() <= 80)) &&
-             (!('defenderKingdomName' in data) || (data.defenderKingdomName is string && data.defenderKingdomName.size() <= 40)) &&
-             (!('defenderAvatarId' in data) || (data.defenderAvatarId is string && data.defenderAvatarId.size() <= 60)) &&
-             (!('defenderLevel' in data) || (data.defenderLevel is int && data.defenderLevel >= 1 && data.defenderLevel <= 500)) &&
-             data.memberUids is list && data.memberUids.size() == 2 && data.memberUids[0] is string &&
-             data.territoryId is string && data.territoryId.size() >= 1 && data.territoryId.size() <= 128 &&
-             isNonNegNumber(data.contestedAreaSqM) &&
-             (!('attackerSteps' in data) || (data.attackerSteps is int && data.attackerSteps >= 0)) &&
-             (!('defenderSteps' in data) || (data.defenderSteps is int && data.defenderSteps >= 0)) &&
-             data.status in ['PENDING', 'ACTIVE', 'COMPLETED', 'DECLINED'] &&
-             (!('winnerId' in data) || data.winnerId == null || (data.winnerId is string && data.winnerId.size() <= 128)) &&
-             (!('winnerKingdomName' in data) || data.winnerKingdomName == null || (data.winnerKingdomName is string && data.winnerKingdomName.size() <= 40)) &&
-             (!('durationHours' in data) || (data.durationHours is int && data.durationHours >= 1 && data.durationHours <= 168)) &&
-             (!('startsAtMillis' in data) || (data.startsAtMillis is int && data.startsAtMillis >= 0)) &&
-             (!('endsAtMillis' in data) || (data.endsAtMillis is int && data.endsAtMillis >= 0)) &&
-             (!('simulated' in data) || data.simulated is bool) &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
-    }
-
     function isValidFriendship(data) {
       return data.requesterId is string && data.requesterId.size() >= 1 && data.requesterId.size() <= 128 &&
-             (!('requesterName' in data) || (data.requesterName is string && data.requesterName.size() <= 80)) &&
-             (!('requesterKingdomName' in data) || (data.requesterKingdomName is string && data.requesterKingdomName.size() <= 40)) &&
+             data.get('requesterName', '') is string && data.get('requesterName', '').size() <= 80 &&
+             data.get('requesterKingdomName', '') is string && data.get('requesterKingdomName', '').size() <= 40 &&
              data.recipientId is string && data.recipientId.size() >= 1 && data.recipientId.size() <= 128 &&
-             (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 80)) &&
-             (!('recipientKingdomName' in data) || (data.recipientKingdomName is string && data.recipientKingdomName.size() <= 40)) &&
-             data.memberUids is list && data.memberUids.size() == 2 && data.memberUids[0] is string &&
+             data.get('recipientName', '') is string && data.get('recipientName', '').size() <= 80 &&
+             data.get('recipientKingdomName', '') is string && data.get('recipientKingdomName', '').size() <= 40 &&
+             data.requesterId != data.recipientId &&
+             data.memberUids is list && data.memberUids.size() == 2 &&
+             data.requesterId in data.memberUids && data.recipientId in data.memberUids &&
              data.status in ['PENDING', 'ACCEPTED', 'DECLINED'] &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
 
-    function isValidAlliance(data) {
-      return data.name is string && data.name.size() >= 2 && data.name.size() <= 50 &&
-             data.tag is string && data.tag.size() >= 2 && data.tag.size() <= 8 &&
-             (!('emblem' in data) || (data.emblem is string && data.emblem.size() <= 40)) &&
-             (!('description' in data) || (data.description is string && data.description.size() <= 240)) &&
-             data.leaderId is string && data.leaderId.size() >= 1 && data.leaderId.size() <= 128 &&
-             (!('leaderName' in data) || (data.leaderName is string && data.leaderName.size() <= 80)) &&
-             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 50 && data.memberUids[0] is string &&
-             (!('memberCount' in data) || (data.memberCount is int && data.memberCount >= 1 && data.memberCount <= 50)) &&
-             (!('totalAreaSqM' in data) || isNonNegNumber(data.totalAreaSqM)) &&
-             (!('totalSteps' in data) || (data.totalSteps is int && data.totalSteps >= 0)) &&
-             data.publicVisible is bool &&
-             isValidTimestamp(data.createdAt) &&
-             isValidTimestamp(data.updatedAt);
+    // =========================================================================
+    // 0. APP FEATURE FLAGS & ECONOMICS CONFIG (READ-ONLY FOR SIGNED-IN CLIENTS)
+    // =========================================================================
+    match /appConfig/{configId} {
+      allow get: if isSignedIn() && isValidId(configId);
+      allow list, create, update, delete: if false;
     }
 
-    // --- 1. PRIVATE USER PROFILES & SUBCOLLECTIONS (PII ISOLATED) ---
+    // =========================================================================
+    // 1. PRIVATE USER PROFILES & SUBCOLLECTIONS (OWNER + ADMIN ONLY)
+    // Clients CANNOT modify coins, cashBalance, verified steps, level, xp,
+    // subscriptionActive/Tier/Plan, adsWatchedToday, or claimedMilestoneKeys.
+    // =========================================================================
     match /users/{userId} {
-      allow get: if isOwner(userId) && isValidId(userId);
+      allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if false;
+
+      // Safe zero-value initial creation fallback (primary creation via bootstrapUserProfile Cloud Function)
       allow create: if isOwner(userId) && isValidId(userId) &&
                        incoming().userId == request.auth.uid &&
                        incoming().keys().hasAll(['userId', 'fullName', 'kingdomName', 'level', 'xp', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
                          'userId', 'fullName', 'kingdomName', 'email', 'phoneNumber',
-                         'avatarId', 'bannerColor', 'bannerEmblem', 'level', 'xp', 'coins', 'shields',
+                         'avatarId', 'bannerColor', 'bannerEmblem', 'level', 'xp',
+                         'coins', 'cashBalance', 'totalCashEarned', 'claimedMilestoneKeys', 'shields',
                          'totalSteps', 'todaySteps', 'todayDistanceMeters', 'todayCalories', 'todayDurationSec',
                          'totalAreaSqM', 'territoryCount', 'battlesWon', 'battlesLost', 'streakDays',
                          'lastDailyRewardDay', 'lastDailyRewardEpochDay', 'hideHomeZone',
                          'safetyWarningsEnabled', 'notificationsEnabled', 'darkModeEnabled',
-                         'demoModeEnabled', 'allianceId', 'country', 'state', 'city',
+                         'allianceId', 'country', 'state', 'city', 'platform',
+                         'subscriptionActive', 'subscriptionTier', 'subscriptionPlan', 'subscriptionExpiresAtMillis',
+                         'adsWatchedToday', 'lastAdWatchEpochDay', 'lastAdWatchAtMillis',
                          'createdAt', 'updatedAt'
                        ]) &&
-                       isValidUserProfile(incoming());
+                       isValidUserIdentityAndCosmetics(incoming()) &&
+                       isZeroInitializedUserProfile(incoming());
 
+      // Client updates are STRICTLY restricted to cosmetic profile & local preference fields.
       allow update: if isOwner(userId) && isValidId(userId) &&
-                       isValidUserProfile(incoming()) &&
+                       isValidUserIdentityAndCosmetics(incoming()) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'fullName', 'kingdomName', 'email', 'phoneNumber',
-                         'avatarId', 'bannerColor', 'bannerEmblem', 'level', 'xp', 'coins', 'shields',
-                         'totalSteps', 'todaySteps', 'todayDistanceMeters', 'todayCalories', 'todayDurationSec',
-                         'totalAreaSqM', 'territoryCount', 'battlesWon', 'battlesLost', 'streakDays',
-                         'lastDailyRewardDay', 'lastDailyRewardEpochDay', 'hideHomeZone',
-                         'safetyWarningsEnabled', 'notificationsEnabled', 'darkModeEnabled',
-                         'demoModeEnabled', 'allianceId', 'country', 'state', 'city',
-                         'updatedAt'
+                         'fullName', 'kingdomName', 'avatarId', 'bannerColor', 'bannerEmblem',
+                         'hideHomeZone', 'safetyWarningsEnabled', 'notificationsEnabled', 'darkModeEnabled',
+                         'country', 'state', 'city', 'platform', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      // User walking sessions
+      // Immutable Reward Claim Ledger — strictly backend Cloud Function writes
+      match /rewardClaims/{claimId} {
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(claimId);
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update, delete: if false;
+      }
+
+      // Private GPS Walking Sessions — owner/admin read-only; backend anti-cheat writes only
       match /walkingSessions/{sessionId} {
-        allow get: if isOwner(userId) && isValidId(sessionId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(sessionId) &&
-                         incoming().userId == request.auth.uid &&
-                         incoming().keys().hasAll(['userId', 'steps', 'distanceMeters', 'durationSeconds', 'antiCheatStatus', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly([
-                           'userId', 'steps', 'distanceMeters', 'durationSeconds', 'calories',
-                           'avgSpeedMps', 'maxSpeedMps', 'capturedAreaSqM', 'loopClosed',
-                           'antiCheatStatus', 'simulated', 'routePoints', 'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidWalkingSession(incoming());
-        allow update: if isOwner(userId) && isValidId(sessionId) &&
-                         isValidWalkingSession(incoming()) &&
-                         incoming().userId == existing().userId &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly([
-                           'steps', 'distanceMeters', 'durationSeconds', 'calories',
-                           'avgSpeedMps', 'maxSpeedMps', 'capturedAreaSqM', 'loopClosed',
-                           'antiCheatStatus', 'routePoints', 'updatedAt'
-                         ]);
-        allow delete: if isOwner(userId) && isValidId(sessionId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(sessionId);
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update, delete: if false;
       }
 
-      // User daily/weekly challenges
+      // Daily/Weekly Challenges — owner read-only; backend progression & claim writes only
       match /challenges/{challengeId} {
-        allow get: if isOwner(userId) && isValidId(challengeId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(challengeId) &&
-                         incoming().userId == request.auth.uid &&
-                         incoming().keys().hasAll(['userId', 'title', 'targetValue', 'currentValue', 'claimed', 'periodType', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly([
-                           'userId', 'title', 'description', 'category', 'targetValue',
-                           'currentValue', 'rewardXp', 'rewardCoins', 'claimed', 'periodType',
-                           'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidDailyChallenge(incoming());
-        allow update: if isOwner(userId) && isValidId(challengeId) &&
-                         isValidDailyChallenge(incoming()) &&
-                         incoming().userId == existing().userId &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['currentValue', 'claimed', 'updatedAt']);
-        allow delete: if isOwner(userId) && isValidId(challengeId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(challengeId);
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update, delete: if false;
       }
 
-      // User achievements
+      // Achievements — owner read-only; backend unlock writes only
       match /achievements/{achievementId} {
-        allow get: if isOwner(userId) && isValidId(achievementId);
-        allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(achievementId) &&
-                         incoming().userId == request.auth.uid &&
-                         incoming().keys().hasAll(['userId', 'badgeKey', 'title', 'unlocked', 'progress', 'target', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly([
-                           'userId', 'badgeKey', 'title', 'description', 'unlocked',
-                           'progress', 'target', 'rewardXp', 'createdAt', 'updatedAt'
-                         ]) &&
-                         isValidUserAchievement(incoming());
-        allow update: if isOwner(userId) && isValidId(achievementId) &&
-                         isValidUserAchievement(incoming()) &&
-                         incoming().userId == existing().userId &&
-                         incoming().badgeKey == existing().badgeKey &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['unlocked', 'progress', 'updatedAt']);
-        allow delete: if isOwner(userId) && isValidId(achievementId);
+        allow get: if (isOwner(userId) || isAdmin()) && isValidId(achievementId);
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update, delete: if false;
       }
 
-      // User notifications
+      // In-app Notifications — created by backend; owner can mark read or dismiss
       match /notifications/{notificationId} {
         allow get: if isOwner(userId) && isValidId(notificationId);
         allow list: if isOwner(userId);
-        allow create: if isOwner(userId) && isValidId(notificationId) &&
-                         incoming().userId == request.auth.uid &&
-                         incoming().keys().hasAll(['userId', 'type', 'title', 'message', 'read', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'type', 'title', 'message', 'read', 'createdAt', 'updatedAt']) &&
-                         isValidGameNotification(incoming());
+        allow create: if false;
         allow update: if isOwner(userId) && isValidId(notificationId) &&
                          isValidGameNotification(incoming()) &&
                          incoming().userId == existing().userId &&
@@ -354,7 +250,28 @@ service cloud.firestore {
       }
     }
 
-    // --- 2. PUBLIC KINGDOMS (LEADERBOARDS & RIVALRY — ZERO PII) ---
+    // =========================================================================
+    // 2. PAYOUT REQUESTS (OWNER + ADMIN READ ONLY; ALL WRITES BACKEND-ONLY)
+    // Payout submission runs via requestPayout Cloud Function (gated by feature flag).
+    // Approval/rejection/payment transitions require admin custom claim via processPayoutStatus.
+    // =========================================================================
+    match /payoutRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    // =========================================================================
+    // 3. PLAY SUBSCRIPTION RECEIPTS (STRICTLY SERVER-ONLY ANTI-REPLAY LEDGER)
+    // =========================================================================
+    match /playSubscriptionReceipts/{receiptHash} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // 4. PUBLIC KINGDOMS (LEADERBOARDS — ZERO PII)
+    // Clients can only update cosmetic/display fields; all stats are backend-only.
+    // =========================================================================
     match /kingdoms/{kingdomId} {
       allow get: if isSignedIn() && isValidId(kingdomId);
       allow list: if isSignedIn() && resource.data.publicVisible == true;
@@ -369,7 +286,8 @@ service cloud.firestore {
                          'territoryCount', 'battlesWon', 'battlesLost', 'population', 'strength',
                          'country', 'state', 'city', 'allianceId', 'publicVisible', 'createdAt', 'updatedAt'
                        ]) &&
-                       isValidKingdom(incoming());
+                       isValidKingdom(incoming()) &&
+                       isZeroInitializedKingdom(incoming());
 
       allow update: if isOwner(kingdomId) && isValidId(kingdomId) &&
                        isValidKingdom(incoming()) &&
@@ -377,119 +295,42 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'ownerDisplayName', 'kingdomName', 'avatarId', 'bannerColor', 'bannerEmblem',
-                         'level', 'xp', 'totalSteps', 'weeklySteps', 'monthlySteps', 'totalAreaSqM',
-                         'territoryCount', 'battlesWon', 'battlesLost', 'population', 'strength',
-                         'country', 'state', 'city', 'allianceId', 'publicVisible', 'updatedAt'
+                         'country', 'state', 'city', 'publicVisible', 'updatedAt'
                        ]);
 
       allow delete: if isOwner(kingdomId) && isValidId(kingdomId);
     }
 
-    // --- 3. SHARED TERRITORIES (POLYGON OWNERSHIP) ---
+    // =========================================================================
+    // 5. SHARED TERRITORIES (BACKEND-ONLY CREATION & OWNERSHIP TRANSFERS)
+    // Prevents GPS spoofing and unauthorized territory theft.
+    // =========================================================================
     match /territories/{territoryId} {
       allow get: if isSignedIn() && isValidId(territoryId);
       allow list: if isSignedIn() && resource.data.status in ['CLAIMED', 'CONTESTED'];
-
-      allow create: if isSignedIn() && isValidId(territoryId) &&
-                       incoming().ownerId == request.auth.uid &&
-                       incoming().kingdomId == request.auth.uid &&
-                       incoming().status == 'CLAIMED' &&
-                       incoming().keys().hasAll(['ownerId', 'kingdomId', 'kingdomName', 'areaSqM', 'polygonPoints', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly([
-                         'ownerId', 'kingdomId', 'kingdomName', 'ownerLevel', 'areaSqM',
-                         'stepsUsed', 'distanceMeters', 'centerLat', 'centerLng', 'polygonPoints',
-                         'walkingSessionId', 'status', 'lastBattleId', 'simulated', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidTerritory(incoming());
-
-      allow update: if isSignedIn() && isValidId(territoryId) &&
-                       isValidTerritory(incoming()) &&
-                       incoming().createdAt == existing().createdAt &&
-                       (
-                         // Action 1: Owner updates kingdom display metadata
-                         (existing().ownerId == request.auth.uid &&
-                          incoming().ownerId == existing().ownerId &&
-                          incoming().kingdomId == existing().kingdomId &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['kingdomName', 'ownerLevel', 'status', 'lastBattleId', 'updatedAt'])) ||
-                         // Action 2: Rival marks territory as contested when launching a battle
-                         (existing().status == 'CLAIMED' &&
-                          incoming().status == 'CONTESTED' &&
-                          incoming().ownerId == existing().ownerId &&
-                          incoming().kingdomId == existing().kingdomId &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'lastBattleId', 'updatedAt'])) ||
-                         // Action 3: Conclude contested battle ownership transfer to winner
-                         (existing().status == 'CONTESTED' &&
-                          incoming().status == 'CLAIMED' &&
-                          incoming().ownerId == request.auth.uid &&
-                          incoming().kingdomId == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'kingdomId', 'kingdomName', 'ownerLevel', 'status', 'updatedAt']))
-                       );
-
-      allow delete: if isSignedIn() && isValidId(territoryId) && existing().ownerId == request.auth.uid;
+      allow create, update, delete: if false;
     }
 
-    // --- 4. MULTIPLAYER BATTLES (PARTICIPANT-SCOPED & TERMINAL-LOCKED) ---
+    // =========================================================================
+    // 6. MULTIPLAYER BATTLES (PARTICIPANT-SCOPED READS; BACKEND-ONLY MUTATIONS)
+    // Prevents battle step spoofing and client-side winner manipulation.
+    // =========================================================================
     match /battles/{battleId} {
-      allow get: if isSignedIn() && isValidId(battleId) && request.auth.uid in existing().memberUids;
-      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
-
-      allow create: if isSignedIn() && isValidId(battleId) &&
-                       incoming().attackerId == request.auth.uid &&
-                       request.auth.uid in incoming().memberUids &&
-                       incoming().defenderId in incoming().memberUids &&
-                       incoming().status in ['PENDING', 'ACTIVE'] &&
-                       incoming().keys().hasAll(['attackerId', 'defenderId', 'memberUids', 'territoryId', 'contestedAreaSqM', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly([
-                         'attackerId', 'attackerName', 'attackerKingdomName', 'attackerAvatarId', 'attackerLevel',
-                         'defenderId', 'defenderName', 'defenderKingdomName', 'defenderAvatarId', 'defenderLevel',
-                         'memberUids', 'territoryId', 'contestedAreaSqM', 'attackerSteps', 'defenderSteps',
-                         'status', 'winnerId', 'winnerKingdomName', 'durationHours', 'startsAtMillis',
-                         'endsAtMillis', 'simulated', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidBattle(incoming());
-
-      allow update: if isSignedIn() && isValidId(battleId) &&
-                       isValidBattle(incoming()) &&
-                       request.auth.uid in existing().memberUids &&
-                       !(existing().status in ['COMPLETED', 'DECLINED']) &&
-                       incoming().attackerId == existing().attackerId &&
-                       incoming().defenderId == existing().defenderId &&
-                       incoming().memberUids == existing().memberUids &&
-                       incoming().territoryId == existing().territoryId &&
-                       incoming().createdAt == existing().createdAt &&
-                       (
-                         // Action 1: Accept or Decline a pending battle challenge
-                         (existing().status == 'PENDING' &&
-                          incoming().status in ['ACTIVE', 'DECLINED'] &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'startsAtMillis', 'endsAtMillis', 'updatedAt'])) ||
-                         // Action 2: Attacker syncs verified steps during ACTIVE battle
-                         (existing().status == 'ACTIVE' &&
-                          request.auth.uid == existing().attackerId &&
-                          incoming().status == 'ACTIVE' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['attackerSteps', 'updatedAt'])) ||
-                         // Action 3: Defender syncs verified steps during ACTIVE battle
-                         (existing().status == 'ACTIVE' &&
-                          request.auth.uid == existing().defenderId &&
-                          incoming().status == 'ACTIVE' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['defenderSteps', 'updatedAt'])) ||
-                         // Action 4: Complete battle and lock terminal outcome
-                         (existing().status == 'ACTIVE' &&
-                          incoming().status == 'COMPLETED' &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'attackerSteps', 'defenderSteps', 'winnerId', 'winnerKingdomName', 'updatedAt']))
-                       );
-
-      allow delete: if false;
+      allow get: if isSignedIn() && isValidId(battleId) && (isAdmin() || request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() && (isAdmin() || request.auth.uid in resource.data.memberUids);
+      allow create, update, delete: if false;
     }
 
-    // --- 5. FRIENDSHIPS (PARTICIPANT-SCOPED) ---
+    // =========================================================================
+    // 7. FRIENDSHIPS (PARTICIPANT-SCOPED)
+    // Only the recipient can accept or decline a pending request.
+    // =========================================================================
     match /friendships/{friendshipId} {
       allow get: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().memberUids;
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
 
       allow create: if isSignedIn() && isValidId(friendshipId) &&
                        incoming().requesterId == request.auth.uid &&
-                       request.auth.uid in incoming().memberUids &&
-                       incoming().recipientId in incoming().memberUids &&
                        incoming().status == 'PENDING' &&
                        incoming().keys().hasAll(['requesterId', 'recipientId', 'memberUids', 'status', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
@@ -502,7 +343,7 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(friendshipId) &&
                        isValidFriendship(incoming()) &&
                        existing().status == 'PENDING' &&
-                       request.auth.uid in existing().memberUids &&
+                       request.auth.uid == existing().recipientId &&
                        incoming().requesterId == existing().requesterId &&
                        incoming().recipientId == existing().recipientId &&
                        incoming().memberUids == existing().memberUids &&
@@ -513,36 +354,13 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().memberUids;
     }
 
-    // --- 6. ALLIANCES (PUBLIC DIRECTORY & MEMBER ACTIONS) ---
+    // =========================================================================
+    // 8. ALLIANCES (PUBLIC DIRECTORY; TRANSACTIONAL BACKEND MEMBERSHIP)
+    // =========================================================================
     match /alliances/{allianceId} {
       allow get: if isSignedIn() && isValidId(allianceId);
       allow list: if isSignedIn() && resource.data.publicVisible == true;
-
-      allow create: if isSignedIn() && isValidId(allianceId) &&
-                       incoming().leaderId == request.auth.uid &&
-                       request.auth.uid in incoming().memberUids &&
-                       incoming().publicVisible == true &&
-                       incoming().keys().hasAll(['name', 'tag', 'leaderId', 'memberUids', 'publicVisible', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly([
-                         'name', 'tag', 'emblem', 'description', 'leaderId', 'leaderName',
-                         'memberUids', 'memberCount', 'totalAreaSqM', 'totalSteps',
-                         'publicVisible', 'createdAt', 'updatedAt'
-                       ]) &&
-                       isValidAlliance(incoming());
-
-      allow update: if isSignedIn() && isValidId(allianceId) &&
-                       isValidAlliance(incoming()) &&
-                       incoming().leaderId == existing().leaderId &&
-                       incoming().createdAt == existing().createdAt &&
-                       (
-                         // Action 1: Leader updates alliance info
-                         (existing().leaderId == request.auth.uid &&
-                          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'tag', 'emblem', 'description', 'memberUids', 'memberCount', 'totalAreaSqM', 'totalSteps', 'updatedAt'])) ||
-                         // Action 2: Player joins, leaves, or contributes stats
-                         (incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberCount', 'totalAreaSqM', 'totalSteps', 'updatedAt']))
-                       );
-
-      allow delete: if isSignedIn() && isValidId(allianceId) && existing().leaderId == request.auth.uid;
+      allow create, update, delete: if false;
     }
   }
 }

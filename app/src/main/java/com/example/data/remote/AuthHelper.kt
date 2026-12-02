@@ -13,7 +13,6 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.NoCredentialException
-import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -33,6 +32,7 @@ import com.google.firebase.auth.PhoneAuthOptions
 import com.google.firebase.auth.PhoneAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.auth.userProfileChangeRequest
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.awaitClose
@@ -51,6 +51,12 @@ fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
     awaitClose { removeAuthStateListener(listener) }
 }
 
+private fun resolveDefaultWebClientId(context: Context): String? {
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    if (resId == 0) return null
+    return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+}
+
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
@@ -62,9 +68,7 @@ fun attemptAutoSignIn(
         onAuthSuccess()
         return
     }
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
+    val clientId = resolveDefaultWebClientId(context) ?: run {
         onUnauthenticated()
         return
     }
@@ -85,11 +89,15 @@ fun attemptAutoSignIn(
             val cred = credentialManager.getCredential(activityContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                withContext(NonCancellable) {
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                }
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             onUnauthenticated()
         }
@@ -105,10 +113,8 @@ fun onGoogleSignInClicked(
     onAuthCancelled: () -> Unit = {},
     onNoDeviceAccount: () -> Unit = {}
 ) {
-    val clientId = try {
-        context.getString(R.string.default_web_client_id)
-    } catch (_: Exception) {
-        onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
+    val clientId = resolveDefaultWebClientId(context) ?: run {
+        onAuthError("Google Sign-In configuration missing: add kingdom-walker-dc2e9 google-services.json with a Web OAuth client.")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
@@ -122,16 +128,20 @@ fun onGoogleSignInClicked(
             val cred = credentialManager.getCredential(activityContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                withContext(NonCancellable) {
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                }
                 onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type returned.")
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: GetCredentialCancellationException) {
             Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
             onAuthCancelled()
         } catch (e: NoCredentialException) {
-            Log.w("Auth", "GetSignInWithGoogleOption returned NoCredentialException; retrying with GetGoogleIdOption(filterByAuthorizedAccounts=false)", e)
+            Log.w("Auth", "CredentialManager returned NoCredentialException; retrying with GetGoogleIdOption then Web OAuth", e)
             val activityContext = context as? Activity
             if (activityContext != null) {
                 try {
@@ -145,23 +155,39 @@ fun onGoogleSignInClicked(
                     val cred = credentialManager.getCredential(activityContext, fallbackRequest).credential
                     if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                         val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                        Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                        withContext(NonCancellable) {
+                            Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                        }
                         onAuthSuccess()
                         return@launch
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (cancelEx: GetCredentialCancellationException) {
                     Log.w("Auth", "Fallback Google Sign-In cancelled: ${cancelEx.message}", cancelEx)
                     onAuthCancelled()
                     return@launch
                 } catch (fallbackEx: Exception) {
-                    Log.w("Auth", "Fallback GetGoogleIdOption also found no device account: ${fallbackEx.message}")
+                    Log.w("Auth", "Fallback GetGoogleIdOption unavailable (${fallbackEx.message}); opening Firebase Web Google OAuth")
                 }
             }
             onNoDeviceAccount()
-            onAuthError("No Google account was found on this device. Tap 'Sign in via Google Browser' or 'Add Google Account' below, and make sure you enter a valid Gmail/Google email address.")
+            // Automatically launch Firebase Browser Google OAuth so exported/release APKs
+            // (different signing SHA-1) and devices without Play Services accounts still sign in cleanly.
+            startGoogleBrowserSignIn(
+                context = context,
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = onAuthError
+            )
         } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign-in failed. Please try again.")
+            Log.w("Auth", "Native Google Sign-In failed (${e.message}); falling back to Firebase Web Google OAuth for APK compatibility", e)
+            startGoogleBrowserSignIn(
+                context = context,
+                onAuthSuccess = onAuthSuccess,
+                onAuthError = { browserErr ->
+                    onAuthError(browserErr.ifBlank { e.localizedMessage ?: "Sign-in failed. Please try again." })
+                }
+            )
         }
     }
 }
@@ -216,7 +242,7 @@ fun launchAddGoogleAccountSettings(context: Context): Boolean {
 
 fun openFirebasePhoneAuthConsole(context: Context): Boolean {
     return try {
-        val url = "https://console.firebase.google.com/project/gen-lang-client-0851270555/authentication/providers"
+        val url = "https://console.firebase.google.com/project/kingdom-walker-dc2e9/authentication/providers"
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -228,9 +254,107 @@ fun openFirebasePhoneAuthConsole(context: Context): Boolean {
     }
 }
 
+fun signInWithEmail(
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    val cleanEmail = email.trim()
+    if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+        onAuthError("Please enter a valid email address.")
+        return
+    }
+    if (password.length < 6) {
+        onAuthError("Password must be at least 6 characters.")
+        return
+    }
+    scope.launch {
+        try {
+            withContext(NonCancellable) {
+                Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+            }
+            onAuthSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            onAuthError("Incorrect email or password. Please check your credentials.")
+        } catch (e: FirebaseAuthException) {
+            onAuthError(e.localizedMessage ?: "Email sign-in failed (${e.errorCode}).")
+        } catch (e: Exception) {
+            onAuthError(e.localizedMessage ?: "Could not sign in with email.")
+        }
+    }
+}
+
+fun registerWithEmail(
+    fullName: String,
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    val cleanName = fullName.trim()
+    val cleanEmail = email.trim()
+    if (cleanName.length < 2) {
+        onAuthError("Please enter your full name.")
+        return
+    }
+    if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+        onAuthError("Please enter a valid email address.")
+        return
+    }
+    if (password.length < 8) {
+        onAuthError("Use a strong password of at least 8 characters.")
+        return
+    }
+    scope.launch {
+        try {
+            withContext(NonCancellable) {
+                val result = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+                result.user?.updateProfile(
+                    userProfileChangeRequest { displayName = cleanName }
+                )?.await()
+            }
+            onAuthSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthException) {
+            onAuthError(e.localizedMessage ?: "Registration failed (${e.errorCode}).")
+        } catch (e: Exception) {
+            onAuthError(e.localizedMessage ?: "Could not create account.")
+        }
+    }
+}
+
+fun sendEmailPasswordReset(
+    email: String,
+    scope: CoroutineScope,
+    onSent: () -> Unit,
+    onError: (String) -> Unit
+) {
+    val cleanEmail = email.trim()
+    if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
+        onError("Enter your account email above to receive a password reset link.")
+        return
+    }
+    scope.launch {
+        try {
+            Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
+            onSent()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onError(e.localizedMessage ?: "Could not send password reset email.")
+        }
+    }
+}
+
 /**
- * Initiates Firebase Phone Number OTP verification via SMS / Play Integrity / reCAPTCHA.
- * Note: Phone Sign-In must be enabled in Firebase Console -> Authentication -> Sign-in method -> Phone.
+ * Initiates real Firebase Phone Number OTP verification via SMS / Play Integrity / reCAPTCHA.
+ * Phone Sign-In must be enabled in Firebase Console (kingdom-walker-dc2e9) -> Authentication -> Sign-in method -> Phone.
  */
 fun startPhoneOtpVerification(
     context: Context,
@@ -239,7 +363,6 @@ fun startPhoneOtpVerification(
     resendToken: PhoneAuthProvider.ForceResendingToken? = null,
     scope: CoroutineScope,
     onCodeSent: (verificationId: String, token: PhoneAuthProvider.ForceResendingToken) -> Unit,
-    onLocalOtpFallback: (localOtpCode: String) -> Unit = {},
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit
 ) {
@@ -252,15 +375,6 @@ fun startPhoneOtpVerification(
     val normalized = phoneNumberE164.replace(Regex("[\\s\\-()]"), "")
     if (!normalized.startsWith("+") || normalized.length < 8 || normalized.length > 16) {
         onAuthError("Please enter a valid phone number with country code (e.g. +91 9876543210).")
-        return
-    }
-
-    // Streaming emulators cannot receive real SMS and lack Play Integrity / reCAPTCHA bindings.
-    // Provide an instant 6-digit Local Device OTP so login and registration always succeed cleanly.
-    if (isRunningOnEmulator()) {
-        val localOtp = (100000..999999).random().toString()
-        Log.i("Auth", "Emulator detected; issuing instant Local Device OTP for $normalized")
-        onLocalOtpFallback(localOtp)
         return
     }
 
@@ -278,17 +392,19 @@ fun startPhoneOtpVerification(
         }
 
         override fun onVerificationFailed(e: FirebaseException) {
-            if (e is FirebaseAuthInvalidCredentialsException) {
-                Log.w("Auth", "Invalid phone number format: ${e.message}")
-                onAuthError("Invalid phone number format. Include your country code and check digits.")
-                return
+            Log.e("Auth", "Firebase Phone OTP verification failed", e)
+            val message = when (e) {
+                is FirebaseAuthInvalidCredentialsException ->
+                    "Invalid phone number format. Include your country code and check digits."
+                is FirebaseTooManyRequestsException ->
+                    "SMS quota temporarily reached. Please wait or sign in with Google or Email."
+                is FirebaseAuthMissingActivityForRecaptchaException ->
+                    "reCAPTCHA verification requires an active screen. Please try again."
+                else ->
+                    e.localizedMessage
+                        ?: "Firebase Phone Auth failed. Ensure Phone Sign-In is enabled in kingdom-walker-dc2e9 and SHA-1/SHA-256 are registered."
             }
-
-            // If Firebase SMS Phone Auth is disabled (17006), quota-limited, or verifier/reCAPTCHA fails,
-            // fall back cleanly to Local Device OTP so users are never blocked from logging in or registering.
-            Log.w("Auth", "Firebase SMS OTP unavailable (${e.message}); switching to Local Device OTP verification.")
-            val localOtp = (100000..999999).random().toString()
-            onLocalOtpFallback(localOtp)
+            onAuthError(message)
         }
 
         override fun onCodeSent(
@@ -312,23 +428,9 @@ fun startPhoneOtpVerification(
         }
         PhoneAuthProvider.verifyPhoneNumber(builder.build())
     } catch (e: Exception) {
-        Log.w("Auth", "PhoneAuthProvider launch failed (${e.message}); falling back to Local Device OTP.")
-        val localOtp = (100000..999999).random().toString()
-        onLocalOtpFallback(localOtp)
+        Log.e("Auth", "PhoneAuthProvider launch failed", e)
+        onAuthError(e.localizedMessage ?: "Could not start Firebase Phone OTP verification.")
     }
-}
-
-private fun isRunningOnEmulator(): Boolean {
-    return Build.FINGERPRINT.startsWith("generic") ||
-        Build.FINGERPRINT.startsWith("unknown") ||
-        Build.MODEL.contains("google_sdk") ||
-        Build.MODEL.contains("Emulator") ||
-        Build.MODEL.contains("Android SDK built for x86") ||
-        Build.MANUFACTURER.contains("Genymotion") ||
-        Build.PRODUCT.contains("sdk") ||
-        Build.PRODUCT.contains("emulator") ||
-        Build.HARDWARE.contains("ranchu") ||
-        Build.HARDWARE.contains("goldfish")
 }
 
 fun verifyPhoneOtpCode(
@@ -374,6 +476,8 @@ private suspend fun signInWithPhoneCredential(
             }
         }
         onAuthSuccess()
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: FirebaseAuthInvalidCredentialsException) {
         Log.w("Auth", "Invalid OTP code entered", e)
         onAuthError("Incorrect or expired OTP code. Please double-check and try again.")

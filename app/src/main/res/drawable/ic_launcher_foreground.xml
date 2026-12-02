@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_step_kingdom_icon_1796186236911"
+        android:drawable="@drawable/ic_step_kingdom_emblem_1796203560279"
         android:gravity="center" />
 </layer-list>

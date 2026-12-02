@@ -27,22 +27,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sms
-import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -67,15 +64,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.remote.attemptAutoSignIn
-import com.example.data.remote.launchAddGoogleAccountSettings
 import com.example.data.remote.onGoogleSignInClicked
-import com.example.data.remote.openFirebasePhoneAuthConsole
+import com.example.data.remote.registerWithEmail
+import com.example.data.remote.sendEmailPasswordReset
+import com.example.data.remote.signInWithEmail
 import com.example.data.remote.startGoogleBrowserSignIn
 import com.example.data.remote.startPhoneOtpVerification
 import com.example.data.remote.verifyPhoneOtpCode
@@ -96,7 +95,7 @@ import com.example.ui.theme.TerritoryRed
 import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.delay
 
-private enum class AuthMethodMode { GOOGLE, PHONE_OTP }
+private enum class AuthMethodMode { GOOGLE, EMAIL, PHONE_OTP }
 private enum class AuthTabMode { LOGIN, REGISTER }
 
 private data class CountryDialCode(val flag: String, val code: String, val label: String)
@@ -114,35 +113,36 @@ private val COUNTRY_DIAL_CODES = listOf(
 
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit,
-    onLocalPhoneVerified: (phoneE164: String, fullName: String?) -> Unit = { _, _ -> }
+    onAuthSuccess: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var authMethod by remember { mutableStateOf(AuthMethodMode.PHONE_OTP) }
+    var authMethod by remember { mutableStateOf(AuthMethodMode.GOOGLE) }
     var authTab by remember { mutableStateOf(AuthTabMode.LOGIN) }
     var selectedCountry by remember { mutableStateOf(COUNTRY_DIAL_CODES.first()) }
     var countryDropdownOpen by remember { mutableStateOf(false) }
 
     var registerFullName by remember { mutableStateOf("") }
+    var emailInput by remember { mutableStateOf("") }
+    var passwordInput by remember { mutableStateOf("") }
     var phoneDigits by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
 
     var verificationId by remember { mutableStateOf<String?>(null) }
-    var expectedLocalOtp by remember { mutableStateOf<String?>(null) }
     var resendToken by remember { mutableStateOf<PhoneAuthProvider.ForceResendingToken?>(null) }
     var resendSecondsRemaining by remember { mutableIntStateOf(0) }
 
     var isSendingOtp by remember { mutableStateOf(false) }
     var isVerifyingOtp by remember { mutableStateOf(false) }
+    var isEmailLoading by remember { mutableStateOf(false) }
     var isGoogleLoading by remember { mutableStateOf(false) }
-    var showAccountRecoveryActions by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
+        delay(250L)
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
@@ -172,11 +172,7 @@ fun AuthScreen(
 
     val formattedE164 = remember(selectedCountry, phoneDigits) {
         val cleaned = phoneDigits.filter { it.isDigit() }
-        if (phoneDigits.trim().startsWith("+")) {
-            "+" + cleaned
-        } else {
-            "${selectedCountry.code}$cleaned"
-        }
+        if (phoneDigits.trim().startsWith("+")) "+$cleaned" else "${selectedCountry.code}$cleaned"
     }
 
     Box(
@@ -191,11 +187,11 @@ fun AuthScreen(
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Cinematic Mountain Castle Hero matching prototype #3
+            // Clean Hero Header
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(265.dp)
+                    .height(250.dp)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_castle_splash_1796186238734),
@@ -208,7 +204,7 @@ fun AuthScreen(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color(0x9907111F), Color(0x4407111F), MidnightNavy)
+                                listOf(Color(0x8807111F), Color(0x3307111F), MidnightNavy)
                             )
                         )
                 )
@@ -216,47 +212,24 @@ fun AuthScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
-                        .padding(top = 18.dp, start = 20.dp, end = 20.dp),
+                        .padding(horizontal = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    GoldenCrownEmblem(modifier = Modifier.size(54.dp))
-                    Spacer(Modifier.height(6.dp))
+                    GoldenCrownEmblem(modifier = Modifier.size(56.dp))
+                    Spacer(Modifier.height(8.dp))
                     Text(
                         text = "Step Kingdom",
                         style = MaterialTheme.typography.displayMedium.copy(
                             brush = Brush.verticalGradient(listOf(Color(0xFFFFF2B2), RoyalGold))
                         )
                     )
+                    Spacer(Modifier.height(4.dp))
                     Text(
-                        text = "Walk • Capture • Conquer • Rule",
+                        text = "Walk • Capture Territory • Earn Rewards",
                         style = MaterialTheme.typography.labelLarge,
-                        color = Color.White.copy(alpha = 0.90f)
+                        color = Color.White.copy(alpha = 0.88f)
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = Color(0x7307111F),
-                        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.45f))
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.WbSunny,
-                                contentDescription = null,
-                                tint = RoyalGold,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = "Rise Early • Walk Strong • Rule Your Realm",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFFFF1C7)
-                            )
-                        }
-                    }
                 }
             }
 
@@ -266,18 +239,18 @@ fun AuthScreen(
                     .padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Sign-In Method Switcher: Google (Ready Now) | Phone OTP
+                // Clean 3-tab Sign-In Switcher (Google | Email | Phone)
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = Color(0xFF0E1B31),
                     border = BorderStroke(1.dp, Color(0x447FA4E6)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 16.dp)
+                        .padding(bottom = 18.dp)
                 ) {
                     Row(modifier = Modifier.padding(4.dp)) {
                         AuthModePill(
-                            label = "Google Sign-In",
+                            label = "Google",
                             selected = authMethod == AuthMethodMode.GOOGLE,
                             onClick = {
                                 authMethod = AuthMethodMode.GOOGLE
@@ -288,7 +261,18 @@ fun AuthScreen(
                             testTag = "auth_tab_google"
                         )
                         AuthModePill(
-                            label = "Phone OTP",
+                            label = "Email",
+                            selected = authMethod == AuthMethodMode.EMAIL,
+                            onClick = {
+                                authMethod = AuthMethodMode.EMAIL
+                                errorMessage = null
+                                statusMessage = null
+                            },
+                            modifier = Modifier.weight(1f),
+                            testTag = "auth_tab_email"
+                        )
+                        AuthModePill(
+                            label = "Phone",
                             selected = authMethod == AuthMethodMode.PHONE_OTP,
                             onClick = {
                                 authMethod = AuthMethodMode.PHONE_OTP
@@ -305,22 +289,22 @@ fun AuthScreen(
                     modifier = Modifier.fillMaxWidth(),
                     goldBorder = true,
                     cornerRadius = 22.dp,
-                    contentPadding = PaddingValues(20.dp)
+                    contentPadding = PaddingValues(22.dp)
                 ) {
                     if (authMethod == AuthMethodMode.GOOGLE) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Text(
-                                text = "Enter the Realm",
+                                text = "Welcome Back",
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = Color.White
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                text = "Sign in instantly with your Google account to sync your morning walks, territories, and live battles in Cloud Firestore.",
-                                style = MaterialTheme.typography.bodySmall,
+                                text = "Sign in with your Google email to sync steps, territories, and cash rewards to Cloud Firestore across Android & iOS.",
+                                style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            Spacer(Modifier.height(16.dp))
+                            Spacer(Modifier.height(20.dp))
 
                             ElectricPurpleButton(
                                 text = if (isGoogleLoading) "Signing in..." else "Continue with Google",
@@ -335,7 +319,6 @@ fun AuthScreen(
                                         credentialManager = credentialManager,
                                         onAuthSuccess = {
                                             isGoogleLoading = false
-                                            showAccountRecoveryActions = false
                                             onAuthSuccess()
                                         },
                                         onAuthError = { msg ->
@@ -345,9 +328,6 @@ fun AuthScreen(
                                         scope = scope,
                                         onAuthCancelled = {
                                             isGoogleLoading = false
-                                        },
-                                        onNoDeviceAccount = {
-                                            showAccountRecoveryActions = true
                                         }
                                     )
                                 },
@@ -356,80 +336,203 @@ fun AuthScreen(
                             )
 
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        errorMessage = null
-                                        isGoogleLoading = true
-                                        startGoogleBrowserSignIn(
-                                            context = context,
-                                            onAuthSuccess = {
-                                                isGoogleLoading = false
-                                                onAuthSuccess()
-                                            },
-                                            onAuthError = { msg ->
-                                                isGoogleLoading = false
-                                                errorMessage = msg
-                                            }
-                                        )
-                                    },
-                                    enabled = !isGoogleLoading,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("google_browser_sign_in_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Language,
-                                        contentDescription = null,
-                                        tint = NeonCyan,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text(
-                                        text = "Google Browser Login",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = NeonCyan
-                                    )
-                                }
-
-                                if (showAccountRecoveryActions) {
-                                    TextButton(
-                                        onClick = {
-                                            val launched = launchAddGoogleAccountSettings(context)
-                                            if (!launched) {
-                                                errorMessage = "Open Android Settings → Accounts → Add Account → Google to sign in."
-                                            }
+                            TextButton(
+                                onClick = {
+                                    errorMessage = null
+                                    isGoogleLoading = true
+                                    startGoogleBrowserSignIn(
+                                        context = context,
+                                        onAuthSuccess = {
+                                            isGoogleLoading = false
+                                            onAuthSuccess()
                                         },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("add_google_account_btn")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.PersonAdd,
-                                            contentDescription = null,
-                                            tint = RoyalGold,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(Modifier.width(5.dp))
-                                        Text(
-                                            text = "Add Device Account",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = RoyalGold
-                                        )
-                                    }
-                                }
+                                        onAuthError = { msg ->
+                                            isGoogleLoading = false
+                                            errorMessage = msg
+                                        }
+                                    )
+                                },
+                                enabled = !isGoogleLoading,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("google_browser_sign_in_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Language,
+                                    contentDescription = null,
+                                    tint = NeonCyan,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Sign in with Google via Browser",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = NeonCyan
+                                )
                             }
                         }
-                    } else {
-                        // Phone OTP Login / Register Mode
+                    } else if (authMethod == AuthMethodMode.EMAIL) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 12.dp),
+                                    .padding(bottom = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AuthModePill(
+                                    label = "Login",
+                                    selected = authTab == AuthTabMode.LOGIN,
+                                    onClick = {
+                                        authTab = AuthTabMode.LOGIN
+                                        errorMessage = null
+                                        statusMessage = null
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "email_tab_login"
+                                )
+                                AuthModePill(
+                                    label = "Register",
+                                    selected = authTab == AuthTabMode.REGISTER,
+                                    onClick = {
+                                        authTab = AuthTabMode.REGISTER
+                                        errorMessage = null
+                                        statusMessage = null
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "email_tab_register"
+                                )
+                            }
+
+                            if (authTab == AuthTabMode.REGISTER) {
+                                OutlinedTextField(
+                                    value = registerFullName,
+                                    onValueChange = { registerFullName = it; errorMessage = null },
+                                    label = { Text("Full Name") },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Person, contentDescription = null, tint = RoyalGold)
+                                    },
+                                    singleLine = true,
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("email_register_name_input")
+                                )
+                                Spacer(Modifier.height(10.dp))
+                            }
+
+                            OutlinedTextField(
+                                value = emailInput,
+                                onValueChange = { emailInput = it; errorMessage = null },
+                                label = { Text("Email Address") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Email, contentDescription = null, tint = NeonCyan)
+                                },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                singleLine = true,
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_email_input")
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = passwordInput,
+                                onValueChange = { passwordInput = it; errorMessage = null },
+                                label = { Text("Password") },
+                                leadingIcon = {
+                                    Icon(Icons.Filled.Lock, contentDescription = null, tint = RoyalGold)
+                                },
+                                visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                singleLine = true,
+                                colors = fieldColors,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("auth_password_input")
+                            )
+
+                            if (authTab == AuthTabMode.LOGIN) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            errorMessage = null
+                                            statusMessage = null
+                                            sendEmailPasswordReset(
+                                                email = emailInput,
+                                                scope = scope,
+                                                onSent = { statusMessage = "Password reset link sent to ${emailInput.trim()}." },
+                                                onError = { msg -> errorMessage = msg }
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("forgot_password_btn")
+                                    ) {
+                                        Text("Forgot password?", color = NeonCyan, style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            } else {
+                                Spacer(Modifier.height(14.dp))
+                            }
+
+                            ElectricPurpleButton(
+                                text = when {
+                                    isEmailLoading -> "Please wait..."
+                                    authTab == AuthTabMode.LOGIN -> "Sign In with Email"
+                                    else -> "Create Kingdom Account"
+                                },
+                                icon = Icons.Filled.Login,
+                                loading = isEmailLoading,
+                                enabled = !isEmailLoading,
+                                onClick = {
+                                    errorMessage = null
+                                    statusMessage = null
+                                    isEmailLoading = true
+                                    if (authTab == AuthTabMode.LOGIN) {
+                                        signInWithEmail(
+                                            email = emailInput,
+                                            password = passwordInput,
+                                            scope = scope,
+                                            onAuthSuccess = {
+                                                isEmailLoading = false
+                                                onAuthSuccess()
+                                            },
+                                            onAuthError = { msg ->
+                                                isEmailLoading = false
+                                                errorMessage = msg
+                                            }
+                                        )
+                                    } else {
+                                        registerWithEmail(
+                                            fullName = registerFullName,
+                                            email = emailInput,
+                                            password = passwordInput,
+                                            scope = scope,
+                                            onAuthSuccess = {
+                                                isEmailLoading = false
+                                                onAuthSuccess()
+                                            },
+                                            onAuthError = { msg ->
+                                                isEmailLoading = false
+                                                errorMessage = msg
+                                            }
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                testTag = "email_auth_submit_button"
+                            )
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 14.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 AuthModePill(
@@ -457,28 +560,11 @@ fun AuthScreen(
                             }
 
                             AnimatedContent(
-                                targetState = verificationId != null || expectedLocalOtp != null,
+                                targetState = verificationId != null,
                                 label = "phone_otp_step"
                             ) { isOtpStep ->
                                 if (!isOtpStep) {
                                     Column(modifier = Modifier.fillMaxWidth()) {
-                                        Text(
-                                            text = if (authTab == AuthTabMode.LOGIN) "Login with Phone OTP" else "Register with Phone OTP",
-                                            style = MaterialTheme.typography.headlineSmall,
-                                            color = Color.White
-                                        )
-                                        Spacer(Modifier.height(4.dp))
-                                        Text(
-                                            text = if (authTab == AuthTabMode.LOGIN) {
-                                                "Enter your mobile number to get a 6-digit OTP and continue your morning walk streak."
-                                            } else {
-                                                "Enter your name and mobile number to register via 6-digit OTP and build your kingdom."
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Spacer(Modifier.height(14.dp))
-
                                         if (authTab == AuthTabMode.REGISTER) {
                                             OutlinedTextField(
                                                 value = registerFullName,
@@ -574,7 +660,7 @@ fun AuthScreen(
                                             enabled = !isSendingOtp && !isGoogleLoading,
                                             onClick = {
                                                 if (authTab == AuthTabMode.REGISTER && registerFullName.trim().length < 2) {
-                                                    errorMessage = "Please enter your full name to register."
+                                                    errorMessage = "Please enter your full name."
                                                     return@ElectricPurpleButton
                                                 }
                                                 errorMessage = null
@@ -588,18 +674,9 @@ fun AuthScreen(
                                                     onCodeSent = { verId, token ->
                                                         isSendingOtp = false
                                                         verificationId = verId
-                                                        expectedLocalOtp = null
                                                         resendToken = token
                                                         resendSecondsRemaining = 60
                                                         statusMessage = "6-digit SMS OTP sent to $formattedE164"
-                                                    },
-                                                    onLocalOtpFallback = { localOtp ->
-                                                        isSendingOtp = false
-                                                        verificationId = null
-                                                        expectedLocalOtp = localOtp
-                                                        otpCode = localOtp
-                                                        resendSecondsRemaining = 45
-                                                        statusMessage = "Your 6-digit OTP for $formattedE164 is ready below. Tap Verify OTP & Enter Realm to continue."
                                                     },
                                                     onAuthSuccess = {
                                                         isSendingOtp = false
@@ -616,7 +693,6 @@ fun AuthScreen(
                                         )
                                     }
                                 } else {
-                                    // Step 2: 6-digit OTP Verification (Firebase SMS or Local Preview OTP)
                                     Column(modifier = Modifier.fillMaxWidth()) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -624,68 +700,24 @@ fun AuthScreen(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
-                                                text = "Verify OTP Code",
+                                                text = "Verify OTP",
                                                 style = MaterialTheme.typography.headlineSmall,
                                                 color = RoyalGold
                                             )
                                             TextButton(
                                                 onClick = {
                                                     verificationId = null
-                                                    expectedLocalOtp = null
                                                     otpCode = ""
                                                     errorMessage = null
                                                     statusMessage = null
                                                 },
                                                 modifier = Modifier.testTag("change_phone_btn")
                                             ) {
-                                                Text("Change Number", color = NeonCyan)
-                                            }
-                                        }
-                                        Text(
-                                            text = "Enter the 6-digit verification code for $formattedE164",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-
-                                        if (expectedLocalOtp != null) {
-                                            Spacer(Modifier.height(10.dp))
-                                            Surface(
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = RoyalGold.copy(alpha = 0.14f),
-                                                border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.6f)),
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    Column(modifier = Modifier.weight(1f)) {
-                                                        Text(
-                                                            text = "VERIFICATION CODE: $expectedLocalOtp",
-                                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                                            color = RoyalGold
-                                                        )
-                                                        Text(
-                                                            text = "Auto-filled for instant verification on this device",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = Color.White.copy(alpha = 0.78f)
-                                                        )
-                                                    }
-                                                    TextButton(
-                                                        onClick = { otpCode = expectedLocalOtp ?: "" },
-                                                        modifier = Modifier.testTag("autofill_otp_btn")
-                                                    ) {
-                                                        Text("Fill", color = NeonCyan, fontWeight = FontWeight.Bold)
-                                                    }
-                                                }
+                                                Text("Change", color = NeonCyan)
                                             }
                                         }
 
-                                        Spacer(Modifier.height(14.dp))
-
+                                        Spacer(Modifier.height(12.dp))
                                         OutlinedTextField(
                                             value = otpCode,
                                             onValueChange = { input ->
@@ -693,7 +725,6 @@ fun AuthScreen(
                                                 errorMessage = null
                                             },
                                             label = { Text("6-Digit OTP") },
-                                            placeholder = { Text("• • • • • •", color = Color(0x66FFC857)) },
                                             leadingIcon = {
                                                 Icon(Icons.Filled.Key, contentDescription = null, tint = RoyalGold)
                                             },
@@ -712,24 +743,13 @@ fun AuthScreen(
                                         )
 
                                         Spacer(Modifier.height(16.dp))
-
                                         RoyalGoldButton(
-                                            text = if (isVerifyingOtp) "Verifying OTP..." else "Verify OTP & Enter Realm",
+                                            text = if (isVerifyingOtp) "Verifying..." else "Verify & Continue",
                                             enabled = !isVerifyingOtp && otpCode.length == 6,
                                             onClick = {
                                                 errorMessage = null
-                                                val localCode = expectedLocalOtp
                                                 val verId = verificationId
-                                                if (localCode != null) {
-                                                    if (otpCode == localCode) {
-                                                        onLocalPhoneVerified(
-                                                            formattedE164,
-                                                            registerFullName.trim().ifBlank { null }
-                                                        )
-                                                    } else {
-                                                        errorMessage = "Incorrect OTP code. Please enter $localCode or tap Fill."
-                                                    }
-                                                } else if (verId != null) {
+                                                if (verId != null) {
                                                     isVerifyingOtp = true
                                                     verifyPhoneOtpCode(
                                                         verificationId = verId,
@@ -750,66 +770,6 @@ fun AuthScreen(
                                             modifier = Modifier.fillMaxWidth(),
                                             testTag = "verify_otp_button"
                                         )
-
-                                        Spacer(Modifier.height(8.dp))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.Center,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            if (resendSecondsRemaining > 0) {
-                                                Text(
-                                                    text = "Resend OTP in ${resendSecondsRemaining}s",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            } else {
-                                                TextButton(
-                                                    onClick = {
-                                                        errorMessage = null
-                                                        if (expectedLocalOtp != null) {
-                                                            val fresh = (100000..999999).random().toString()
-                                                            expectedLocalOtp = fresh
-                                                            resendSecondsRemaining = 45
-                                                            statusMessage = "New Local OTP Preview for $formattedE164: $fresh"
-                                                        } else {
-                                                            isSendingOtp = true
-                                                            startPhoneOtpVerification(
-                                                                context = context,
-                                                                phoneNumberE164 = formattedE164,
-                                                                pendingDisplayName = registerFullName.trim().ifBlank { null },
-                                                                resendToken = resendToken,
-                                                                scope = scope,
-                                                                onCodeSent = { verId, token ->
-                                                                    isSendingOtp = false
-                                                                    verificationId = verId
-                                                                    resendToken = token
-                                                                    resendSecondsRemaining = 60
-                                                                    statusMessage = "New OTP resent to $formattedE164"
-                                                                },
-                                                                onLocalOtpFallback = { localOtp ->
-                                                                    isSendingOtp = false
-                                                                    expectedLocalOtp = localOtp
-                                                                    resendSecondsRemaining = 45
-                                                                    statusMessage = "Local OTP Preview for $formattedE164: $localOtp"
-                                                                },
-                                                                onAuthSuccess = {
-                                                                    isSendingOtp = false
-                                                                    onAuthSuccess()
-                                                                },
-                                                                onAuthError = { msg ->
-                                                                    isSendingOtp = false
-                                                                    errorMessage = msg
-                                                                }
-                                                            )
-                                                        }
-                                                    },
-                                                    modifier = Modifier.testTag("resend_otp_btn")
-                                                ) {
-                                                    Text("Resend OTP Code", color = RoyalGold, fontWeight = FontWeight.Bold)
-                                                }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -817,7 +777,7 @@ fun AuthScreen(
                     }
 
                     if (statusMessage != null) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = EmeraldSuccess.copy(alpha = 0.14f),
@@ -834,145 +794,24 @@ fun AuthScreen(
                     }
 
                     if (errorMessage != null) {
-                        Spacer(Modifier.height(10.dp))
+                        Spacer(Modifier.height(12.dp))
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = DangerCrimson.copy(alpha = 0.16f),
                             border = BorderStroke(1.dp, DangerCrimson.copy(alpha = 0.55f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = errorMessage ?: "",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFFFB4BE)
-                                )
-                                if (authMethod == AuthMethodMode.GOOGLE) {
-                                    Spacer(Modifier.height(6.dp))
-                                    TextButton(
-                                        onClick = {
-                                            authMethod = AuthMethodMode.PHONE_OTP
-                                            errorMessage = null
-                                        },
-                                        contentPadding = PaddingValues(0.dp)
-                                    ) {
-                                        Text(
-                                            text = "Sign in instantly with Phone OTP instead →",
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = RoyalGold
-                                        )
-                                    }
-                                } else {
-                                    Spacer(Modifier.height(6.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        TextButton(
-                                            onClick = {
-                                                authMethod = AuthMethodMode.GOOGLE
-                                                errorMessage = null
-                                            },
-                                            contentPadding = PaddingValues(0.dp)
-                                        ) {
-                                            Text(
-                                                text = "Use Google Sign-In →",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                                color = RoyalGold
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if (authMethod == AuthMethodMode.PHONE_OTP) {
-                        Spacer(Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x337FA4E6))
                             Text(
-                                text = "  Or continue with  ",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            HorizontalDivider(modifier = Modifier.weight(1f), color = Color(0x337FA4E6))
-                        }
-                        Spacer(Modifier.height(12.dp))
-
-                        OutlinedButton(
-                            onClick = {
-                                errorMessage = null
-                                isGoogleLoading = true
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    onAuthSuccess = {
-                                        isGoogleLoading = false
-                                        showAccountRecoveryActions = false
-                                        onAuthSuccess()
-                                    },
-                                    onAuthError = { msg ->
-                                        isGoogleLoading = false
-                                        errorMessage = msg
-                                    },
-                                    scope = scope,
-                                    onAuthCancelled = {
-                                        isGoogleLoading = false
-                                    },
-                                    onNoDeviceAccount = {
-                                        showAccountRecoveryActions = true
-                                    }
-                                )
-                            },
-                            enabled = !isGoogleLoading && !isSendingOtp && !isVerifyingOtp,
-                            shape = RoundedCornerShape(24.dp),
-                            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.65f)),
-                            contentPadding = PaddingValues(vertical = 13.dp, horizontal = 18.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("google_sign_in_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Login,
-                                contentDescription = null,
-                                tint = RoyalGold,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = if (isGoogleLoading) "Signing in..." else "Continue with Google",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White
+                                text = errorMessage ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFFFB4BE),
+                                modifier = Modifier.padding(12.dp)
                             )
                         }
                     }
-
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = if (authMethod == AuthMethodMode.PHONE_OTP) {
-                            "Instant Login & Register: Enter your mobile number and tap Send OTP Code to get your 6-digit code immediately."
-                        } else {
-                            "Tip: Enter your exact full Gmail address (check spelling carefully if Google says 'Couldn't find this account'), or switch to Phone OTP to sign in instantly."
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
 
-                Spacer(Modifier.height(14.dp))
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                    FeatureBullet("Wake up motivated with daily sunrise quotes & morning walk goals")
-                    FeatureBullet("Walk closed GPS loops to capture real territory for your kingdom")
-                    FeatureBullet("Sync progress securely across devices with Cloud Firestore")
-                }
-
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(18.dp))
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
@@ -985,13 +824,12 @@ fun AuthScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = "Phone number & private stats stay protected in your private vault",
+                        text = "Secured with Firebase Auth & Cloud Firestore",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Spacer(Modifier.height(40.dp))
+                Spacer(Modifier.height(36.dp))
             }
         }
     }
@@ -1028,27 +866,6 @@ private fun AuthModePill(
 }
 
 @Composable
-private fun FeatureBullet(text: String) {
-    Row(
-        modifier = Modifier.padding(vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = Icons.Filled.CheckCircle,
-            contentDescription = null,
-            tint = EmeraldSuccess,
-            modifier = Modifier.size(15.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodySmall,
-            color = Color.White.copy(alpha = 0.86f)
-        )
-    }
-}
-
-@Composable
 fun KingdomSetupScreen(
     defaultName: String,
     defaultEmail: String?,
@@ -1066,15 +883,12 @@ fun KingdomSetupScreen(
         country: String
     ) -> Unit
 ) {
-    var fullName by remember { mutableStateOf(defaultName.ifBlank { "Sovereign" }) }
-    var kingdomName by remember { mutableStateOf("${defaultName.substringBefore(" ").ifBlank { "Sunrise" }}'s Keep") }
-    var phone by remember { mutableStateOf(defaultPhoneNumber.orEmpty()) }
-    var city by remember { mutableStateOf("San Francisco") }
-    var state by remember { mutableStateOf("California") }
-    var country by remember { mutableStateOf("United States") }
+    var fullName by remember { mutableStateOf(defaultName.ifBlank { "Walker" }) }
+    var kingdomName by remember { mutableStateOf("${defaultName.substringBefore(" ").ifBlank { "Sunrise" }}'s Kingdom") }
+    var city by remember { mutableStateOf("") }
+    var country by remember { mutableStateOf("") }
     var avatarId by remember { mutableStateOf("royal_knight") }
     var bannerColor by remember { mutableStateOf("purple") }
-    var bannerEmblem by remember { mutableStateOf("crown") }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     val avatars = listOf("royal_knight", "crimson_lord", "azure_warden", "emerald_ranger", "golden_queen")
@@ -1104,19 +918,20 @@ fun KingdomSetupScreen(
             .padding(20.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        GoldenCrownEmblem(modifier = Modifier.size(52.dp))
+        GoldenCrownEmblem(modifier = Modifier.size(50.dp))
         Spacer(Modifier.height(8.dp))
-        Text("Forge Your Kingdom", style = MaterialTheme.typography.headlineLarge, color = RoyalGold)
+        Text("Create Your Kingdom", style = MaterialTheme.typography.headlineMedium, color = RoyalGold)
+        Spacer(Modifier.height(4.dp))
         Text(
-            text = "Every Sovereign begins at Level 1 with zero territory. Claim your identity before your first morning walk!",
+            text = "Pick your avatar and name your kingdom to begin walking and earning rewards.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(20.dp))
 
         GlassCard(modifier = Modifier.fillMaxWidth(), goldBorder = true) {
-            Text("Choose Royal Avatar", style = MaterialTheme.typography.labelLarge, color = RoyalGold)
+            Text("Choose Avatar", style = MaterialTheme.typography.labelLarge, color = RoyalGold)
             Spacer(Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1145,7 +960,7 @@ fun KingdomSetupScreen(
             OutlinedTextField(
                 value = fullName,
                 onValueChange = { fullName = it; validationError = null },
-                label = { Text("Full Name") },
+                label = { Text("Your Name") },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth().testTag("setup_fullname_input")
@@ -1154,19 +969,10 @@ fun KingdomSetupScreen(
             OutlinedTextField(
                 value = kingdomName,
                 onValueChange = { kingdomName = it; validationError = null },
-                label = { Text("Unique Kingdom Name") },
+                label = { Text("Kingdom Name") },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth().testTag("setup_kingdom_input")
-            )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = phone,
-                onValueChange = { phone = it },
-                label = { Text("Mobile Number (Kept private)") },
-                singleLine = true,
-                colors = fieldColors,
-                modifier = Modifier.fillMaxWidth().testTag("setup_phone_input")
             )
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1174,6 +980,7 @@ fun KingdomSetupScreen(
                     value = city,
                     onValueChange = { city = it },
                     label = { Text("City") },
+                    placeholder = { Text("e.g. Gangtok") },
                     singleLine = true,
                     colors = fieldColors,
                     modifier = Modifier.weight(1f)
@@ -1182,6 +989,7 @@ fun KingdomSetupScreen(
                     value = country,
                     onValueChange = { country = it },
                     label = { Text("Country") },
+                    placeholder = { Text("e.g. India") },
                     singleLine = true,
                     colors = fieldColors,
                     modifier = Modifier.weight(1f)
@@ -1189,7 +997,7 @@ fun KingdomSetupScreen(
             }
 
             Spacer(Modifier.height(16.dp))
-            Text("Kingdom Banner Color", style = MaterialTheme.typography.labelLarge, color = RoyalGold)
+            Text("Banner Color", style = MaterialTheme.typography.labelLarge, color = RoyalGold)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 banners.forEach { (key, col) ->
@@ -1213,7 +1021,7 @@ fun KingdomSetupScreen(
 
             Spacer(Modifier.height(20.dp))
             RoyalGoldButton(
-                text = if (isBusy) "Establishing Kingdom..." else "Found My Kingdom (Level 1)",
+                text = if (isBusy) "Creating Kingdom..." else "Start My Journey",
                 enabled = !isBusy,
                 onClick = {
                     if (fullName.trim().isEmpty()) {
@@ -1224,12 +1032,12 @@ fun KingdomSetupScreen(
                         onCreateKingdom(
                             fullName.trim(),
                             kingdomName.trim(),
-                            phone.trim().ifBlank { null },
+                            defaultPhoneNumber?.trim()?.ifBlank { null },
                             avatarId,
                             bannerColor,
-                            bannerEmblem,
+                            "crown",
                             city.trim(),
-                            state.trim(),
+                            "",
                             country.trim()
                         )
                     }

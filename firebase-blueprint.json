@@ -1,8 +1,26 @@
 {
+  "projectId": "kingdom-walker-dc2e9",
+  "databaseId": "(default)",
+  "androidPackageName": "com.aistudio.stepkingdom.rkvmqz",
   "entities": {
+    "RewardsFeatureConfig": {
+      "title": "RewardsFeatureConfig",
+      "description": "Server-controlled feature flags and economic thresholds stored at /appConfig/rewards. Real-money conversions and withdrawals remain disabled until the backend is deployed and verified.",
+      "type": "object",
+      "properties": {
+        "realMoneyWithdrawalsEnabled": { "type": "boolean", "description": "Must be false until backend deployment and payout operations are verified." },
+        "minWithdrawalCoins": { "type": "integer", "description": "Minimum coins required to convert or request payout (100000)." },
+        "coinsPerInr": { "type": "integer", "description": "Conversion rate (1000 coins = 1 INR)." },
+        "dailyAdCap": { "type": "integer", "description": "Maximum rewarded ads per UTC day for Free users (10)." },
+        "coinsPerRewardedAd": { "type": "integer", "description": "Coins credited per verified rewarded ad (15)." },
+        "noticeMessage": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["realMoneyWithdrawalsEnabled", "minWithdrawalCoins", "coinsPerInr", "dailyAdCap", "coinsPerRewardedAd"]
+    },
     "UserProfile": {
       "title": "UserProfile",
-      "description": "Private user profile, settings, and fitness statistics for a Step Kingdom player.",
+      "description": "Private cross-platform (Android & iOS) user profile, wallet balance, subscription entitlement, and verified fitness statistics. Sensitive fields are strictly backend-managed.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -16,6 +34,9 @@
         "level": { "type": "integer" },
         "xp": { "type": "integer" },
         "coins": { "type": "integer" },
+        "cashBalance": { "type": "number" },
+        "totalCashEarned": { "type": "number" },
+        "claimedMilestoneKeys": { "type": "array" },
         "shields": { "type": "integer" },
         "totalSteps": { "type": "integer" },
         "todaySteps": { "type": "integer" },
@@ -33,19 +54,82 @@
         "safetyWarningsEnabled": { "type": "boolean" },
         "notificationsEnabled": { "type": "boolean" },
         "darkModeEnabled": { "type": "boolean" },
-        "demoModeEnabled": { "type": "boolean" },
         "allianceId": { "type": "string" },
         "country": { "type": "string" },
         "state": { "type": "string" },
         "city": { "type": "string" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+        "platform": { "type": "string", "enum": ["android", "ios"] },
+        "subscriptionActive": { "type": "boolean" },
+        "subscriptionTier": { "type": "string", "enum": ["FREE", "PRO"] },
+        "subscriptionPlan": { "type": "string", "enum": ["", "monthly", "yearly"] },
+        "subscriptionExpiresAtMillis": { "type": "integer" },
+        "adsWatchedToday": { "type": "integer" },
+        "lastAdWatchEpochDay": { "type": "integer" },
+        "lastAdWatchAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "fullName", "kingdomName", "level", "xp", "createdAt", "updatedAt"]
     },
+    "RewardClaim": {
+      "title": "RewardClaim",
+      "description": "Immutable backend-written reward claim record with deterministic document ID for idempotency.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "rewardKey": { "type": "string" },
+        "idempotencyKey": { "type": "string" },
+        "title": { "type": "string" },
+        "category": { "type": "string", "enum": ["DAILY_CHECKIN", "STEP_MILESTONE", "QUEST", "COIN_CONVERSION", "REWARDED_AD"] },
+        "coinsEarned": { "type": "integer" },
+        "cashEarned": { "type": "number" },
+        "platform": { "type": "string", "enum": ["android", "ios"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "rewardKey", "title", "category", "coinsEarned", "cashEarned", "platform", "createdAt", "updatedAt"]
+    },
+    "PayoutRequest": {
+      "title": "PayoutRequest",
+      "description": "Backend-validated cash withdrawal request. Created via requestPayout Cloud Function; reviewed exclusively by admins with custom claim admin=true.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "userName": { "type": "string" },
+        "userEmail": { "type": "string" },
+        "payoutMethod": { "type": "string", "enum": ["UPI", "PAYPAL", "BANK", "GIFT_CARD"] },
+        "payoutDestination": { "type": "string" },
+        "coinsRedeemed": { "type": "integer" },
+        "cashAmount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["INR", "USD"] },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "PAID", "REJECTED"] },
+        "reviewedBy": { "type": "string" },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "rejectionReason": { "type": "string" },
+        "platform": { "type": "string", "enum": ["android", "ios"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userName", "payoutMethod", "payoutDestination", "coinsRedeemed", "cashAmount", "currency", "status", "platform", "createdAt", "updatedAt"]
+    },
+    "PlaySubscriptionReceipt": {
+      "title": "PlaySubscriptionReceipt",
+      "description": "Server-only anti-replay ledger binding SHA-256 purchase token hashes to a single verified Firebase UID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "productId": { "type": "string" },
+        "plan": { "type": "string", "enum": ["monthly", "yearly"] },
+        "platform": { "type": "string", "enum": ["android", "ios"] },
+        "expiresAtMillis": { "type": "integer" },
+        "status": { "type": "string" },
+        "verifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "productId", "plan", "platform", "expiresAtMillis", "verifiedAt"]
+    },
     "WalkingSession": {
       "title": "WalkingSession",
-      "description": "Recorded walking session with verified steps, speed metrics, and GPS route coordinates.",
+      "description": "Backend-validated walking session with server anti-cheat verification and private GPS route coordinates.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -57,17 +141,17 @@
         "maxSpeedMps": { "type": "number" },
         "capturedAreaSqM": { "type": "number" },
         "loopClosed": { "type": "boolean" },
-        "antiCheatStatus": { "type": "string", "enum": ["VERIFIED", "FLAGGED", "DEMO"] },
+        "antiCheatStatus": { "type": "string", "enum": ["VERIFIED", "FLAGGED"] },
         "simulated": { "type": "boolean" },
         "routePoints": { "type": "array" },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "steps", "distanceMeters", "durationSeconds", "antiCheatStatus", "createdAt", "updatedAt"]
     },
     "DailyChallenge": {
       "title": "DailyChallenge",
-      "description": "User daily or weekly fitness challenge mission.",
+      "description": "Backend-tracked daily or weekly fitness quest.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -87,7 +171,7 @@
     },
     "UserAchievement": {
       "title": "UserAchievement",
-      "description": "Achievement badge unlock state and progress.",
+      "description": "Backend-tracked achievement badge unlock state.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -105,7 +189,7 @@
     },
     "GameNotification": {
       "title": "GameNotification",
-      "description": "In-app alert for territory battles, captures, friend requests, and level-ups.",
+      "description": "Backend-authored in-app alert; owner may mark read or delete.",
       "type": "object",
       "properties": {
         "userId": { "type": "string" },
@@ -120,7 +204,7 @@
     },
     "Kingdom": {
       "title": "Kingdom",
-      "description": "Public kingdom summary for leaderboards and map rivalries (contains no PII).",
+      "description": "Public kingdom summary for leaderboards and map rivalries (zero PII).",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
@@ -152,7 +236,7 @@
     },
     "Territory": {
       "title": "Territory",
-      "description": "Captured geographical polygon territory on the game map.",
+      "description": "Backend-authoritative captured geographical polygon territory on the game map.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string" },
@@ -176,7 +260,7 @@
     },
     "Battle": {
       "title": "Battle",
-      "description": "24-hour multiplayer step battle over a contested territory.",
+      "description": "Backend-adjudicated 24-hour multiplayer step battle over a contested territory.",
       "type": "object",
       "properties": {
         "attackerId": { "type": "string" },
@@ -208,7 +292,7 @@
     },
     "Friendship": {
       "title": "Friendship",
-      "description": "Friend request or established friendship between two players.",
+      "description": "Participant-scoped friend request or established friendship.",
       "type": "object",
       "properties": {
         "requesterId": { "type": "string" },
@@ -226,7 +310,7 @@
     },
     "Alliance": {
       "title": "Alliance",
-      "description": "Multiplayer guild alliance uniting multiple kingdoms.",
+      "description": "Public guild alliance uniting multiple kingdoms, managed transactionally via Cloud Functions.",
       "type": "object",
       "properties": {
         "name": { "type": "string" },
@@ -247,45 +331,61 @@
     }
   },
   "firestore": {
+    "/appConfig/{configId}": {
+      "schema": { "$ref": "#/entities/RewardsFeatureConfig" },
+      "description": "Read-only server feature flags (e.g. /appConfig/rewards) controlling real-money withdrawal readiness."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user profile and settings isolated to the authenticated owner."
+      "description": "Private user profile and wallet isolated to owner/admin; economic & progression fields backend-only."
+    },
+    "/users/{userId}/rewardClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/RewardClaim" },
+      "description": "Owner/admin-readable immutable reward ledger written exclusively by Cloud Functions."
     },
     "/users/{userId}/walkingSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/WalkingSession" },
-      "description": "Owner-scoped walking history and GPS session records."
+      "description": "Private GPS route and walking history written exclusively by backend anti-cheat validation."
     },
     "/users/{userId}/challenges/{challengeId}": {
       "schema": { "$ref": "#/entities/DailyChallenge" },
-      "description": "Owner-scoped daily and weekly challenges."
+      "description": "Owner-readable quests progressed and claimed exclusively via Cloud Functions."
     },
     "/users/{userId}/achievements/{achievementId}": {
       "schema": { "$ref": "#/entities/UserAchievement" },
-      "description": "Owner-scoped achievement badges."
+      "description": "Owner-readable achievements unlocked exclusively via Cloud Functions."
     },
     "/users/{userId}/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/GameNotification" },
-      "description": "Owner-scoped in-app notifications."
+      "description": "Backend-authored in-app alerts; owner can mark read or delete."
+    },
+    "/payoutRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PayoutRequest" },
+      "description": "Owner/admin-readable cash payout requests created and adjudicated exclusively by Cloud Functions."
+    },
+    "/playSubscriptionReceipts/{receiptHash}": {
+      "schema": { "$ref": "#/entities/PlaySubscriptionReceipt" },
+      "description": "Server-only anti-replay Google Play / App Store receipt verification ledger."
     },
     "/kingdoms/{kingdomId}": {
       "schema": { "$ref": "#/entities/Kingdom" },
-      "description": "Public kingdom summaries for leaderboards and rivals."
+      "description": "Public kingdom summaries for leaderboards (zero PII); stats are backend-only."
     },
     "/territories/{territoryId}": {
       "schema": { "$ref": "#/entities/Territory" },
-      "description": "Captured territory polygons visible on the shared game map."
+      "description": "Shared map territories created and transferred exclusively by backend Cloud Functions."
     },
     "/battles/{battleId}": {
       "schema": { "$ref": "#/entities/Battle" },
-      "description": "Participant-scoped 24-hour territory battles."
+      "description": "Participant-readable territory battles managed and resolved exclusively by backend Cloud Functions."
     },
     "/friendships/{friendshipId}": {
       "schema": { "$ref": "#/entities/Friendship" },
-      "description": "Participant-scoped friend requests and connections."
+      "description": "Participant-scoped friend requests where only the recipient may accept or decline."
     },
     "/alliances/{allianceId}": {
       "schema": { "$ref": "#/entities/Alliance" },
-      "description": "Public alliances directory and member groups."
+      "description": "Public alliances directory managed transactionally by Cloud Functions."
     }
   }
 }

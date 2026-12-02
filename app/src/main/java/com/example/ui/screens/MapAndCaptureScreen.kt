@@ -2,11 +2,16 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.pm.PackageManager
+import android.content.Intent
 import android.os.Build
-import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -31,35 +36,39 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DirectionsWalk
-import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Route
-import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -72,7 +81,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -85,24 +93,21 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.BuildConfig
-import com.example.data.model.DemoZone
 import com.example.data.model.GeoPointData
 import com.example.data.model.ProgressionRules
 import com.example.data.model.Territory
 import com.example.data.model.UserProfile
-import com.example.data.model.ZoneColorType
-import com.example.engine.DemoLoopShape
-import com.example.engine.DemoWorldProvider
+import com.example.data.remote.LocalPreferences
+import com.example.engine.TerritoryCaptureEngine
 import com.example.tracking.LiveTrackingSnapshot
+import com.example.tracking.PlaceSearchResult
 import com.example.tracking.TrackingMode
-import com.example.ui.components.DemoModeBadge
+import com.example.tracking.formatLatLngLabel
+import com.example.tracking.hasDeviceLocationPermission
+import com.example.tracking.rememberLiveDeviceLocation
+import com.example.tracking.searchPlacesByQuery
+import kotlinx.coroutines.launch
 import com.example.ui.components.ElectricPurpleButton
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GoldenCrownEmblem
@@ -110,7 +115,6 @@ import com.example.ui.map.MapTileCache
 import com.example.ui.map.MapTileStyle
 import com.example.ui.map.WebMercator
 import com.example.ui.theme.DangerCrimson
-import com.example.ui.theme.DemoAmber
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.MidnightNavy
 import com.example.ui.theme.NeonCyan
@@ -120,15 +124,6 @@ import com.example.ui.theme.TerritoryGold
 import com.example.ui.theme.TerritoryGreen
 import com.example.ui.theme.TerritoryPurple
 import com.example.ui.theme.TerritoryRed
-import com.google.android.gms.location.LocationServices
-import com.google.android.gms.location.Priority
-import com.google.android.gms.maps.CameraUpdateFactory
-import com.google.android.gms.maps.GoogleMap
-import com.google.android.gms.maps.MapView
-import com.google.android.gms.maps.model.LatLng
-import com.google.android.gms.maps.model.MarkerOptions
-import com.google.android.gms.maps.model.PolygonOptions
-import com.google.android.gms.maps.model.PolylineOptions
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.pow
@@ -139,66 +134,41 @@ fun MapAndCaptureScreen(
     profile: UserProfile,
     currentUserId: String,
     territories: List<Territory>,
-    demoZones: List<DemoZone>,
     tracking: LiveTrackingSnapshot,
-    demoModeActive: Boolean,
-    selectedDemoShape: DemoLoopShape,
-    onToggleDemoMode: (Boolean) -> Unit,
-    onSelectDemoShape: (DemoLoopShape) -> Unit,
-    onStartCapture: (useDemoMode: Boolean) -> Unit,
+    onStartCapture: () -> Unit,
     onPauseCapture: () -> Unit,
     onResumeCapture: () -> Unit,
-    onStopCapture: () -> Unit,
-    onFastForwardDemo: () -> Unit
+    onStopCapture: () -> Unit
 ) {
     val context = LocalContext.current
-    val fusedLocationClient = remember(context) {
-        LocationServices.getFusedLocationProviderClient(context)
-    }
+    val scope = rememberCoroutineScope()
+    val localPrefs = remember(context) { LocalPreferences(context.applicationContext) }
+    val savedMapLocation by localPrefs.savedMapLocation.collectAsStateWithLifecycle(initialValue = null)
 
     var satelliteMode by remember { mutableStateOf(true) }
     var showSafetyDialog by remember { mutableStateOf(false) }
     var showRulesDialog by remember { mutableStateOf(false) }
-    var zoomLevel by remember { mutableFloatStateOf(16.0f) }
+    var showSearchLocationDialog by remember { mutableStateOf(false) }
+    var zoomLevel by remember { mutableFloatStateOf(16.2f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var pendingStartLive by remember { mutableStateOf(false) }
-    var liveDeviceLocation by remember { mutableStateOf<GeoPointData?>(null) }
+    var permissionGrantCount by remember { mutableIntStateOf(0) }
+    var autoPromptedLocation by remember { mutableStateOf(false) }
+    var attemptedProfileGeocode by remember { mutableStateOf(false) }
 
-    val hasValidGoogleMapsKey = remember {
-        BuildConfig.MAPS_API_KEY.isNotBlank() &&
-            BuildConfig.MAPS_API_KEY != "YOUR_GOOGLE_MAPS_API_KEY" &&
-            !BuildConfig.MAPS_API_KEY.contains("MY_")
+    val (deviceLocationState, refreshDeviceLocation) = rememberLiveDeviceLocation(
+        enabled = true,
+        permissionGrantTrigger = permissionGrantCount
+    )
+
+    val locationOnlyPermissions = remember {
+        arrayOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_COARSE_LOCATION
+        )
     }
 
-    fun hasLocationPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-    }
-
-    fun refreshDeviceLocation() {
-        if (!hasLocationPermission()) return
-        runCatching {
-            fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
-                if (loc != null && loc.latitude != 0.0 && loc.longitude != 0.0) {
-                    liveDeviceLocation = GeoPointData(loc.latitude, loc.longitude)
-                } else {
-                    fusedLocationClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, null)
-                        .addOnSuccessListener { fresh ->
-                            if (fresh != null && fresh.latitude != 0.0 && fresh.longitude != 0.0) {
-                                liveDeviceLocation = GeoPointData(fresh.latitude, fresh.longitude)
-                            }
-                        }
-                }
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        MapTileCache.init(context)
-        refreshDeviceLocation()
-    }
-
-    val requiredPermissions = remember {
+    val requiredCapturePermissions = remember {
         buildList {
             add(Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -217,26 +187,53 @@ fun MapAndCaptureScreen(
         val locGranted = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         if (locGranted) {
+            permissionGrantCount++
+            panOffset = Offset.Zero
             refreshDeviceLocation()
         }
         if (locGranted && pendingStartLive) {
             pendingStartLive = false
-            onStartCapture(false)
+            onStartCapture()
         } else {
             pendingStartLive = false
         }
     }
 
-    fun launchCaptureFlow() {
-        if (demoModeActive) {
-            onStartCapture(true)
-            return
+    LaunchedEffect(Unit) {
+        MapTileCache.init(context)
+        if (!autoPromptedLocation && !context.hasDeviceLocationPermission()) {
+            autoPromptedLocation = true
+            permissionLauncher.launch(locationOnlyPermissions)
         }
-        if (hasLocationPermission()) {
-            onStartCapture(false)
+    }
+
+    // If running on an emulator whose virtual GPS is stuck in Mountain View, US, and the user entered
+    // their own real city in their profile, geocode it automatically so the map opens near them.
+    LaunchedEffect(deviceLocationState.isEmulatorDefaultGps, savedMapLocation, profile.city, profile.country) {
+        if (!attemptedProfileGeocode &&
+            savedMapLocation == null &&
+            (deviceLocationState.isEmulatorDefaultGps || deviceLocationState.point == null)
+        ) {
+            val cityQuery = listOf(profile.city, profile.state, profile.country)
+                .map { it.trim() }
+                .filter { it.isNotBlank() && !it.equals("San Francisco", ignoreCase = true) && !it.equals("California", ignoreCase = true) && !it.equals("United States", ignoreCase = true) }
+                .joinToString(", ")
+            if (cityQuery.isNotBlank()) {
+                attemptedProfileGeocode = true
+                val match = searchPlacesByQuery(context, cityQuery).firstOrNull()
+                if (match != null) {
+                    localPrefs.saveMapLocation(match.lat, match.lng, match.shortLabel)
+                }
+            }
+        }
+    }
+
+    fun launchCaptureFlow() {
+        if (context.hasDeviceLocationPermission()) {
+            onStartCapture()
         } else {
             pendingStartLive = true
-            permissionLauncher.launch(requiredPermissions)
+            permissionLauncher.launch(requiredCapturePermissions)
         }
     }
 
@@ -247,53 +244,64 @@ fun MapAndCaptureScreen(
         panOffset = Offset(panOffset.x * factor, panOffset.y * factor)
     }
 
-    val mapCenter = if (demoModeActive) {
-        tracking.currentLocation ?: DemoWorldProvider.DEFAULT_CENTER
-    } else {
-        tracking.currentLocation
-            ?: liveDeviceLocation
-            ?: territories.firstOrNull { it.ownerId == currentUserId }?.let { GeoPointData(it.centerLat, it.centerLng) }
-            ?: DemoWorldProvider.DEFAULT_CENTER
+    // Real hardware GPS always takes priority on real phones; saved search pin overrides emulator default Mountain View GPS
+    val usingPinnedLocation = savedMapLocation != null &&
+        (deviceLocationState.isEmulatorDefaultGps || deviceLocationState.point == null)
+
+    val activeLivePoint = when {
+        tracking.currentLocation != null -> tracking.currentLocation
+        usingPinnedLocation -> savedMapLocation?.toGeoPoint()
+        deviceLocationState.point != null -> deviceLocationState.point
+        savedMapLocation != null -> savedMapLocation?.toGeoPoint()
+        else -> null
     }
+
+    val activePlaceLabel = when {
+        usingPinnedLocation -> savedMapLocation?.label
+        !deviceLocationState.placeLabel.isNullOrBlank() -> deviceLocationState.placeLabel
+        savedMapLocation != null -> savedMapLocation?.label
+        else -> null
+    }
+
+    val activeAccuracy = if (tracking.mode != TrackingMode.IDLE && tracking.gpsAccuracyMeters > 0f) {
+        tracking.gpsAccuracyMeters
+    } else if (usingPinnedLocation) {
+        0f
+    } else {
+        deviceLocationState.accuracyMeters
+    }
+
+    val mapCenter = activeLivePoint
+        ?: territories.firstOrNull { it.ownerId == currentUserId }?.let { GeoPointData(it.centerLat, it.centerLng) }
+        ?: TerritoryCaptureEngine.DEFAULT_FALLBACK_CENTER
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MidnightNavy)
     ) {
-        // 1. Live Google Maps SDK when MAPS_API_KEY is configured, or Live Multi-Tile Satellite/Street Map Engine
-        if (hasValidGoogleMapsKey && !demoModeActive) {
-            OfficialGoogleMapsLayer(
-                center = mapCenter,
-                zoom = zoomLevel,
-                satelliteMode = satelliteMode,
-                currentUserId = currentUserId,
-                territories = territories,
-                routePoints = tracking.routePoints
-            )
-        } else {
-            TacticalKingdomMapCanvas(
-                center = mapCenter,
-                zoomLevel = zoomLevel,
-                panOffset = panOffset,
-                onPanZoom = { panDelta, zoomFactor ->
-                    val nextZoom = (zoomLevel + (zoomFactor - 1f) * 2.4f).coerceIn(11.0f, 18.5f)
-                    val scaleRatio = 2f.pow(nextZoom - zoomLevel)
-                    zoomLevel = nextZoom
-                    panOffset = Offset(
-                        panOffset.x * scaleRatio + panDelta.x,
-                        panOffset.y * scaleRatio + panDelta.y
-                    )
-                },
-                satelliteMode = satelliteMode,
-                currentUserId = currentUserId,
-                territories = territories,
-                demoZones = if (demoModeActive) demoZones else emptyList(),
-                tracking = tracking
-            )
-        }
+        TacticalKingdomMapCanvas(
+            center = mapCenter,
+            zoomLevel = zoomLevel,
+            panOffset = panOffset,
+            onPanZoom = { panDelta, zoomFactor ->
+                val nextZoom = (zoomLevel + (zoomFactor - 1f) * 2.4f).coerceIn(11.0f, 18.5f)
+                val scaleRatio = 2f.pow(nextZoom - zoomLevel)
+                zoomLevel = nextZoom
+                panOffset = Offset(
+                    panOffset.x * scaleRatio + panDelta.x,
+                    panOffset.y * scaleRatio + panDelta.y
+                )
+            },
+            satelliteMode = satelliteMode,
+            currentUserId = currentUserId,
+            territories = territories,
+            tracking = tracking,
+            deviceLocation = activeLivePoint,
+            deviceAccuracyMeters = activeAccuracy
+        )
 
-        // 2. Top Overlay Header (Walk & Capture + Mode Switch + Info)
+        // Top Overlay Header
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -315,37 +323,27 @@ fun MapAndCaptureScreen(
                         Text("Walk & Capture", style = MaterialTheme.typography.titleMedium, color = Color.White)
                         Text(
                             text = when {
-                                tracking.simulated -> "Demo Simulated Loop Active"
-                                tracking.mode == TrackingMode.ACTIVE -> "Live GPS • Accuracy ${tracking.gpsAccuracyMeters.toInt()}m"
-                                hasValidGoogleMapsKey && !demoModeActive -> "Google Maps Live • Tap Start Capture"
-                                satelliteMode -> "Satellite Map Live • Tap Start Capture"
-                                else -> "Street Map Live • Tap Start Capture"
+                                tracking.mode == TrackingMode.ACTIVE -> "Live GPS • Accuracy ±${activeAccuracy.toInt()}m"
+                                usingPinnedLocation && activePlaceLabel != null -> "Location • $activePlaceLabel"
+                                activeLivePoint != null -> {
+                                    if (!activePlaceLabel.isNullOrBlank()) "Live GPS • $activePlaceLabel"
+                                    else "Live GPS • ${formatLatLngLabel(activeLivePoint)}"
+                                }
+                                !deviceLocationState.hasPermission -> "Tap Allow GPS or Search your city"
+                                deviceLocationState.isLocating -> "Finding your live GPS location..."
+                                satelliteMode -> "Satellite Map • Ready"
+                                else -> "Street Map • Ready"
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (demoModeActive) DemoAmber else NeonCyan
+                            color = NeonCyan
                         )
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (demoModeActive) DemoAmber.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.1f),
-                            border = BorderStroke(1.dp, if (demoModeActive) DemoAmber else Color.White.copy(alpha = 0.2f)),
-                            modifier = Modifier
-                                .clickable { onToggleDemoMode(!demoModeActive) }
-                                .testTag("map_demo_toggle_btn")
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        IconButton(
+                            onClick = { showSearchLocationDialog = true },
+                            modifier = Modifier.size(36.dp).testTag("map_search_location_btn")
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Filled.Science, contentDescription = null, tint = if (demoModeActive) DemoAmber else Color.White, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = if (demoModeActive) "DEMO" else "LIVE GPS",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (demoModeActive) DemoAmber else Color.White
-                                )
-                            }
+                            Icon(Icons.Filled.Search, contentDescription = "Search City or Location", tint = RoyalGold)
                         }
                         IconButton(
                             onClick = { showRulesDialog = true },
@@ -357,24 +355,157 @@ fun MapAndCaptureScreen(
                 }
             }
 
-            if (demoModeActive) {
-                DemoModeBadge(onDisable = { onToggleDemoMode(false) })
-                if (tracking.mode == TrackingMode.IDLE) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(DemoLoopShape.entries) { shape ->
-                            val selected = shape == selectedDemoShape
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) TerritoryPurple.copy(alpha = 0.85f) else Color(0xCC0E1B30),
-                                border = BorderStroke(1.dp, if (selected) RoyalGold else Color.White.copy(alpha = 0.22f)),
-                                modifier = Modifier
-                                    .clickable { onSelectDemoShape(shape) }
-                                    .testTag("demo_shape_${shape.name.lowercase()}")
+            // Live Device Location Pill / Permission Prompt Banner
+            if (true) {
+                when {
+                    !deviceLocationState.hasPermission && savedMapLocation == null -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xDD0B1A33),
+                            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { permissionLauncher.launch(locationOnlyPermissions) }
+                                .testTag("enable_device_gps_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                    Text(shape.label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = Color.White)
-                                    Text(shape.targetAreaLabel, style = MaterialTheme.typography.labelSmall, color = RoyalGold)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Filled.MyLocation, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Enable device GPS to show your live location",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White
+                                    )
                                 }
+                                Text(
+                                    text = "Allow GPS",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = RoyalGold
+                                )
+                            }
+                        }
+                    }
+
+                    deviceLocationState.locationServicesOff && savedMapLocation == null -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xDD2B1218),
+                            border = BorderStroke(1.dp, DangerCrimson.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    runCatching {
+                                        context.startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    }
+                                }
+                                .testTag("turn_on_gps_settings_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Device GPS is turned off. Tap to enable Location.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Settings",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = RoyalGold
+                                )
+                            }
+                        }
+                    }
+
+                    deviceLocationState.isEmulatorDefaultGps && savedMapLocation == null -> {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = Color(0xDD1F1606),
+                            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.8f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showSearchLocationDialog = true }
+                                .testTag("emulator_gps_search_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Icon(Icons.Filled.LocationOn, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        text = "Emulator virtual GPS defaults to USA. Tap to set your real city (e.g. Gangtok).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFFFE7B0)
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "Set City",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = RoyalGold
+                                )
+                            }
+                        }
+                    }
+
+                    activeLivePoint != null -> {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xCC071428),
+                            border = BorderStroke(1.dp, if (usingPinnedLocation) RoyalGold.copy(alpha = 0.55f) else NeonCyan.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showSearchLocationDialog = true }
+                                .testTag("live_gps_coords_pill")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (usingPinnedLocation) RoyalGold else EmeraldSuccess)
+                                    )
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(
+                                        text = buildString {
+                                            if (usingPinnedLocation) {
+                                                append("Pinned: ${activePlaceLabel ?: formatLatLngLabel(activeLivePoint)}")
+                                            } else {
+                                                append(activePlaceLabel ?: "Your GPS")
+                                                append(" • ")
+                                                append(formatLatLngLabel(activeLivePoint))
+                                                if (activeAccuracy > 0f) append(" (±${activeAccuracy.toInt()}m)")
+                                            }
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFD8ECFF)
+                                    )
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "Change",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (usingPinnedLocation) RoyalGold else NeonCyan
+                                )
                             }
                         }
                     }
@@ -422,16 +553,14 @@ fun MapAndCaptureScreen(
             MapControlButton(Icons.Filled.Remove, "Zoom Out", Color.White, "map_zoom_out_btn") {
                 applyZoomChange(zoomLevel - 0.85f)
             }
-            MapControlButton(Icons.Filled.MyLocation, "Recenter Map", NeonCyan, "map_recenter_btn") {
+            MapControlButton(Icons.Filled.MyLocation, "Recenter on Device Location", NeonCyan, "map_recenter_btn") {
                 panOffset = Offset.Zero
-                zoomLevel = 16.0f
+                zoomLevel = 16.2f
                 MapTileCache.retryFailedTiles()
-                if (!demoModeActive) {
-                    if (hasLocationPermission()) {
-                        refreshDeviceLocation()
-                    } else {
-                        permissionLauncher.launch(requiredPermissions)
-                    }
+                if (context.hasDeviceLocationPermission()) {
+                    refreshDeviceLocation()
+                } else {
+                    permissionLauncher.launch(locationOnlyPermissions)
                 }
             }
         }
@@ -518,10 +647,10 @@ fun MapAndCaptureScreen(
             // Action Controls
             if (tracking.mode == TrackingMode.IDLE) {
                 ElectricPurpleButton(
-                    text = if (demoModeActive) "Start Simulated Capture" else "Start Capture",
+                    text = "Start Capture",
                     icon = Icons.Filled.Flag,
                     onClick = {
-                        if (profile.safetyWarningsEnabled && !demoModeActive) {
+                        if (profile.safetyWarningsEnabled) {
                             showSafetyDialog = true
                         } else {
                             launchCaptureFlow()
@@ -559,21 +688,6 @@ fun MapAndCaptureScreen(
                     }
 
                     Spacer(Modifier.width(18.dp))
-
-                    // Fast-Forward button ONLY in Demo Mode so testers can close loop quickly
-                    if (tracking.simulated && !tracking.loopReadyToClose) {
-                        Button(
-                            onClick = onFastForwardDemo,
-                            colors = ButtonDefaults.buttonColors(containerColor = DemoAmber, contentColor = MidnightNavy),
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier.height(50.dp).testTag("demo_complete_loop_btn")
-                        ) {
-                            Icon(Icons.Filled.FastForward, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Close Demo Loop", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
-                        }
-                        Spacer(Modifier.width(14.dp))
-                    }
 
                     // Stop / Capture circular red/emerald button
                     Surface(
@@ -649,94 +763,188 @@ fun MapAndCaptureScreen(
             }
         )
     }
+
+    if (showSearchLocationDialog) {
+        SearchLocationDialog(
+            currentPlaceLabel = activePlaceLabel,
+            isEmulatorDefaultGps = deviceLocationState.isEmulatorDefaultGps,
+            hasPinnedLocation = savedMapLocation != null,
+            onSelectPlace = { place ->
+                scope.launch {
+                    localPrefs.saveMapLocation(place.lat, place.lng, place.shortLabel)
+                }
+                panOffset = Offset.Zero
+                zoomLevel = 15.6f
+                showSearchLocationDialog = false
+            },
+            onUseLiveHardwareGps = {
+                scope.launch {
+                    localPrefs.clearSavedMapLocation()
+                }
+                panOffset = Offset.Zero
+                zoomLevel = 16.2f
+                if (context.hasDeviceLocationPermission()) {
+                    refreshDeviceLocation()
+                } else {
+                    permissionLauncher.launch(locationOnlyPermissions)
+                }
+                showSearchLocationDialog = false
+            },
+            onDismiss = { showSearchLocationDialog = false }
+        )
+    }
 }
 
 @Composable
-private fun OfficialGoogleMapsLayer(
-    center: GeoPointData,
-    zoom: Float,
-    satelliteMode: Boolean,
-    currentUserId: String,
-    territories: List<Territory>,
-    routePoints: List<GeoPointData>
+private fun SearchLocationDialog(
+    currentPlaceLabel: String?,
+    isEmulatorDefaultGps: Boolean,
+    hasPinnedLocation: Boolean,
+    onSelectPlace: (PlaceSearchResult) -> Unit,
+    onUseLiveHardwareGps: () -> Unit,
+    onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val mapView = remember { MapView(context).apply { onCreate(Bundle()) } }
-    var googleMapRef by remember { mutableStateOf<GoogleMap?>(null) }
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf<List<PlaceSearchResult>>(emptyList()) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(lifecycleOwner, mapView) {
-        val currentState = lifecycleOwner.lifecycle.currentState
-        if (currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            mapView.onStart()
+    fun runSearch(q: String) {
+        val trimmed = q.trim()
+        if (trimmed.length < 2) {
+            errorMsg = "Enter a city, town, or area name (e.g. Gangtok, Sikkim)."
+            return
         }
-        if (currentState.isAtLeast(Lifecycle.State.RESUMED)) {
-            mapView.onResume()
-        }
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
-                Lifecycle.Event.ON_DESTROY -> mapView.onDestroy()
-                else -> Unit
+        errorMsg = null
+        searching = true
+        scope.launch {
+            val found = searchPlacesByQuery(context, trimmed)
+            searching = false
+            results = found
+            if (found.isEmpty()) {
+                errorMsg = "No matching place found. Try adding your state or country (e.g. Gangtok, Sikkim, India)."
             }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            mapView.onPause()
-            mapView.onStop()
-            mapView.onDestroy()
         }
     }
 
-    AndroidView(
-        factory = {
-            mapView.apply {
-                getMapAsync { gMap ->
-                    googleMapRef = gMap
-                    gMap.uiSettings.isZoomControlsEnabled = false
-                    gMap.uiSettings.isCompassEnabled = true
-                }
-            }
-        },
-        update = {
-            googleMapRef?.let { gMap ->
-                gMap.mapType = if (satelliteMode) GoogleMap.MAP_TYPE_SATELLITE else GoogleMap.MAP_TYPE_NORMAL
-                gMap.clear()
-                territories.forEach { t ->
-                    if (t.polygonPoints.size >= 3) {
-                        val isOwn = t.ownerId == currentUserId
-                        val strokeCol = if (isOwn) TerritoryPurple else TerritoryRed
-                        gMap.addPolygon(
-                            PolygonOptions()
-                                .addAll(t.polygonPoints.map { LatLng(it.lat, it.lng) })
-                                .fillColor(strokeCol.copy(alpha = 0.32f).toArgb())
-                                .strokeColor(strokeCol.toArgb())
-                                .strokeWidth(6f)
-                        )
-                        gMap.addMarker(
-                            MarkerOptions()
-                                .position(LatLng(t.centerLat, t.centerLng))
-                                .title("${t.kingdomName} (Lv.${t.ownerLevel})")
-                                .snippet(ProgressionRules.formatArea(t.areaSqM))
-                        )
-                    }
-                }
-                if (routePoints.size >= 2) {
-                    gMap.addPolyline(
-                        PolylineOptions()
-                            .addAll(routePoints.map { LatLng(it.lat, it.lng) })
-                            .color(NeonCyan.toArgb())
-                            .width(12f)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("Set Your Map Location", color = RoyalGold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = if (isEmulatorDefaultGps) {
+                        "This emulator's virtual GPS is fixed to California, USA. Search your real city below (e.g. Gangtok, Sikkim, India) to center the map on your area. On a real phone, live GPS locks automatically."
+                    } else {
+                        "Search any city, neighborhood, or landmark worldwide to center the map, or switch back to live device GPS."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (!currentPlaceLabel.isNullOrBlank()) {
+                    Text(
+                        text = "Current: $currentPlaceLabel",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = NeonCyan
                     )
                 }
-                gMap.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(center.lat, center.lng), zoom))
+
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it; errorMsg = null },
+                    label = { Text("City, Town, or Area") },
+                    placeholder = { Text("e.g. Gangtok, Sikkim, India") },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = RoyalGold,
+                        focusedLabelColor = RoyalGold
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("search_location_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = { runSearch(query) },
+                        enabled = !searching,
+                        colors = ButtonDefaults.buttonColors(containerColor = RoyalGold, contentColor = MidnightNavy),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("search_location_submit_btn")
+                    ) {
+                        if (searching) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MidnightNavy)
+                        } else {
+                            Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Search")
+                        }
+                    }
+
+                    if (hasPinnedLocation) {
+                        TextButton(
+                            onClick = onUseLiveHardwareGps,
+                            modifier = Modifier.testTag("use_live_gps_btn")
+                        ) {
+                            Text("Live GPS", color = NeonCyan)
+                        }
+                    }
+                }
+
+                if (errorMsg != null) {
+                    Text(
+                        text = errorMsg ?: "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = DangerCrimson
+                    )
+                }
+
+                results.take(4).forEach { place ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color(0x440D1E38),
+                        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onSelectPlace(place) }
+                            .testTag("search_result_${place.shortLabel}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Filled.LocationOn, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = place.shortLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = place.displayName,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2
+                                )
+                            }
+                        }
+                    }
+                }
             }
         },
-        modifier = Modifier.fillMaxSize()
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = RoyalGold) }
+        }
     )
 }
 
@@ -749,14 +957,22 @@ fun TacticalKingdomMapCanvas(
     satelliteMode: Boolean,
     currentUserId: String,
     territories: List<Territory>,
-    demoZones: List<DemoZone>,
     tracking: LiveTrackingSnapshot,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    deviceLocation: GeoPointData? = null,
+    deviceAccuracyMeters: Float = 0f
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val textMeasurer = rememberTextMeasurer()
     val tileRevision by MapTileCache.tileRevision.collectAsStateWithLifecycle()
+    val pulseTransition = rememberInfiniteTransition(label = "gps_beacon_pulse")
+    val pulseRadiusFactor by pulseTransition.animateFloat(
+        initialValue = 0.85f,
+        targetValue = 1.45f,
+        animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
+        label = "gps_pulse_scale"
+    )
     val tileStyle = if (satelliteMode) MapTileStyle.SATELLITE else MapTileStyle.STREET
     val bgTop = if (satelliteMode) Color(0xFF0C1819) else Color(0xFF101C2C)
     val bgBottom = if (satelliteMode) Color(0xFF07111A) else Color(0xFF0A1422)
@@ -918,26 +1134,7 @@ fun TacticalKingdomMapCanvas(
                 }
             }
 
-            // 2. Draw Demo Zones (Rival=Red, Allied=Blue, Available=Green, Bonus=Gold)
-            demoZones.forEach { z ->
-                val col = when (z.type) {
-                    ZoneColorType.OWN -> TerritoryPurple
-                    ZoneColorType.RIVAL -> TerritoryRed
-                    ZoneColorType.ALLIED -> TerritoryBlue
-                    ZoneColorType.AVAILABLE -> TerritoryGreen
-                    ZoneColorType.BONUS_GOLD -> TerritoryGold
-                }
-                val label = if (z.level > 0) "${z.name} • Lv.${z.level}" else z.name
-                drawZonePolygon(
-                    points = z.polygon,
-                    fill = col.copy(alpha = 0.28f),
-                    stroke = col,
-                    label = label,
-                    dashed = z.type == ZoneColorType.AVAILABLE
-                )
-            }
-
-            // 3. Draw Real Captured Territories
+            // 2. Draw Real Captured Territories from Cloud Firestore
             territories.forEach { t ->
                 val col = if (t.ownerId == currentUserId) TerritoryPurple else TerritoryRed
                 drawZonePolygon(
@@ -982,11 +1179,65 @@ fun TacticalKingdomMapCanvas(
                 }
             }
 
-            // 5. Live Player GPS Beacon
-            val playerPt = project(tracking.currentLocation ?: center)
-            drawCircle(NeonCyan.copy(alpha = 0.28f), radius = 34f, center = playerPt)
-            drawCircle(Color.White, radius = 13f, center = playerPt)
-            drawCircle(Color(0xFF00A8FF), radius = 8.5f, center = playerPt)
+            // 5. Live Device GPS Beacon + Pulsing Accuracy Halo + "You" Marker
+            val liveLocation = deviceLocation ?: tracking.currentLocation ?: center
+            val playerPt = project(liveLocation)
+            val hasLiveFix = deviceLocation != null || tracking.currentLocation != null
+            val accuracyHaloRadius = when {
+                deviceAccuracyMeters > 0f -> (deviceAccuracyMeters * 1.4f).coerceIn(32f, 92f)
+                else -> 40f
+            }
+            // Translucent GPS accuracy ring
+            drawCircle(
+                color = Color(0x2200A8FF),
+                radius = accuracyHaloRadius * pulseRadiusFactor,
+                center = playerPt
+            )
+            drawCircle(
+                color = NeonCyan.copy(alpha = 0.55f),
+                radius = accuracyHaloRadius * pulseRadiusFactor,
+                center = playerPt,
+                style = Stroke(width = 2.2f)
+            )
+            // Outer glow + crisp blue GPS dot
+            drawCircle(NeonCyan.copy(alpha = 0.34f), radius = 26f, center = playerPt)
+            drawCircle(Color.White, radius = 14f, center = playerPt)
+            drawCircle(Color(0xFF0088FF), radius = 9.5f, center = playerPt)
+
+            if (hasLiveFix) {
+                val badgeText = if (tracking.simulated) "Demo Walker" else "You"
+                val measuredYou = textMeasurer.measure(
+                    text = badgeText,
+                    style = TextStyle(
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                )
+                val pH = 12f
+                val pV = 5f
+                val bW = measuredYou.size.width + pH * 2
+                val bH = measuredYou.size.height + pV * 2
+                val bLeft = playerPt.x - bW / 2f
+                val bTop = playerPt.y + 18f
+                drawRoundRect(
+                    color = Color(0xDD07111F),
+                    topLeft = Offset(bLeft, bTop),
+                    size = Size(bW, bH),
+                    cornerRadius = CornerRadius(12f, 12f)
+                )
+                drawRoundRect(
+                    color = NeonCyan,
+                    topLeft = Offset(bLeft, bTop),
+                    size = Size(bW, bH),
+                    cornerRadius = CornerRadius(12f, 12f),
+                    style = Stroke(width = 2f)
+                )
+                drawText(
+                    textLayoutResult = measuredYou,
+                    topLeft = Offset(bLeft + pH, bTop + pV)
+                )
+            }
         }
 
         // Subtle Map Imagery Attribution Badge

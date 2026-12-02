@@ -1,11 +1,7 @@
 package com.example.engine
 
-import com.example.data.model.DemoZone
 import com.example.data.model.GeoPointData
-import com.example.data.model.Kingdom
 import com.example.data.model.Territory
-import com.example.data.model.ZoneColorType
-import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -23,7 +19,7 @@ data class CaptureRulesConfig(
 )
 
 data class AntiCheatAssessment(
-    val status: String, // VERIFIED, FLAGGED, DEMO
+    val status: String, // VERIFIED, FLAGGED
     val warnings: List<String>,
     val vehicleDetected: Boolean = false,
     val teleportDetected: Boolean = false,
@@ -35,7 +31,6 @@ sealed interface CaptureValidationResult {
         val areaSqM: Double,
         val polygon: List<GeoPointData>,
         val overlappingRivalTerritory: Territory?,
-        val overlappingDemoZone: DemoZone?,
         val antiCheat: AntiCheatAssessment
     ) : CaptureValidationResult
 
@@ -47,6 +42,7 @@ sealed interface CaptureValidationResult {
 
 object TerritoryCaptureEngine {
     private const val EARTH_RADIUS_M = 6_371_000.0
+    val DEFAULT_FALLBACK_CENTER = GeoPointData(20.5937, 78.9629)
 
     fun haversineMeters(a: GeoPointData, b: GeoPointData): Double {
         val dLat = Math.toRadians(b.lat - a.lat)
@@ -183,30 +179,24 @@ object TerritoryCaptureEngine {
         maxSpeedMps: Double,
         mockDetected: Boolean,
         teleportCount: Int,
-        simulated: Boolean,
         currentUserId: String,
         existingTerritories: List<Territory>,
-        demoZones: List<DemoZone>,
         rules: CaptureRulesConfig = CaptureRulesConfig()
     ): CaptureValidationResult {
         val warnings = mutableListOf<String>()
-        val vehicleDetected = !simulated && maxSpeedMps > rules.maxWalkingSpeedMps
-        val teleportDetected = !simulated && teleportCount > 0
+        val vehicleDetected = maxSpeedMps > rules.maxWalkingSpeedMps
+        val teleportDetected = teleportCount > 0
 
-        if (mockDetected && !simulated) warnings.add("Mock GPS provider signal detected")
+        if (mockDetected) warnings.add("Mock GPS provider signal detected")
         if (vehicleDetected) warnings.add("Speed exceeded walking threshold (${String.format(java.util.Locale.US, "%.1f", maxSpeedMps * 3.6)} km/h)")
         if (teleportDetected) warnings.add("GPS coordinate jump flagged for review")
 
         val antiCheat = AntiCheatAssessment(
-            status = when {
-                simulated -> "DEMO"
-                warnings.isNotEmpty() -> "FLAGGED"
-                else -> "VERIFIED"
-            },
+            status = if (warnings.isNotEmpty()) "FLAGGED" else "VERIFIED",
             warnings = warnings,
             vehicleDetected = vehicleDetected,
             teleportDetected = teleportDetected,
-            mockLocationDetected = mockDetected && !simulated
+            mockLocationDetected = mockDetected
         )
 
         if (points.size < 4) {
@@ -266,231 +256,11 @@ object TerritoryCaptureEngine {
             territory.ownerId != currentUserId && polygonsOverlap(cleanPoly, territory.polygonPoints)
         }
 
-        val demoOverlap = if (simulated && rivalOverlap == null) {
-            demoZones.firstOrNull { zone ->
-                zone.type == ZoneColorType.RIVAL && polygonsOverlap(cleanPoly, zone.polygon)
-            }
-        } else null
-
         return CaptureValidationResult.ValidCapture(
             areaSqM = areaSqM,
             polygon = cleanPoly,
             overlappingRivalTerritory = rivalOverlap,
-            overlappingDemoZone = demoOverlap,
             antiCheat = antiCheat
         )
     }
-}
-
-enum class DemoLoopShape(val label: String, val targetAreaLabel: String) {
-    CITADEL_HEX("Citadel Loop (Unclaimed)", "~28,500 m²"),
-    ROYAL_CROWN("Grand Park Loop (Unclaimed)", "~46,200 m²"),
-    RIVAL_RAID("Rival Border Raid (Triggers Battle)", "~34,000 m²")
-}
-
-object DemoWorldProvider {
-    // Default anchor near Golden Gate Park / San Francisco when GPS is unavailable in Demo Mode
-    val DEFAULT_CENTER = GeoPointData(37.7694, -122.4862)
-
-    fun generatePolygonAround(
-        center: GeoPointData,
-        radiusLatDeg: Double,
-        radiusLngDeg: Double,
-        sides: Int = 8,
-        phaseOffset: Double = 0.0,
-        irregularity: Double = 0.14
-    ): List<GeoPointData> {
-        return (0 until sides).map { i ->
-            val angle = (2.0 * PI * i / sides) + phaseOffset
-            val wobble = 1.0 + irregularity * sin(angle * 3.0 + phaseOffset)
-            GeoPointData(
-                lat = center.lat + radiusLatDeg * wobble * sin(angle),
-                lng = center.lng + radiusLngDeg * wobble * cos(angle)
-            )
-        }
-    }
-
-    fun generateDemoZones(center: GeoPointData = DEFAULT_CENTER): List<DemoZone> {
-        val rivalCenter1 = GeoPointData(center.lat + 0.0022, center.lng + 0.0024)
-        val rivalPoly1 = generatePolygonAround(rivalCenter1, 0.0011, 0.0014, sides = 7, phaseOffset = 0.4)
-
-        val alliedCenter = GeoPointData(center.lat - 0.0024, center.lng + 0.0020)
-        val alliedPoly = generatePolygonAround(alliedCenter, 0.0010, 0.0012, sides = 6, phaseOffset = 0.8)
-
-        val neutralCenter = GeoPointData(center.lat - 0.0018, center.lng - 0.0025)
-        val neutralPoly = generatePolygonAround(neutralCenter, 0.0012, 0.0013, sides = 8, phaseOffset = 0.2)
-
-        val bonusCenter = GeoPointData(center.lat + 0.0020, center.lng - 0.0022)
-        val bonusPoly = generatePolygonAround(bonusCenter, 0.00075, 0.0009, sides = 5, phaseOffset = 0.1, irregularity = 0.06)
-
-        return listOf(
-            DemoZone(
-                id = "demo_rival_ironhold",
-                name = "Ironhold Bastion (Demo)",
-                ownerName = "Aman Thapa",
-                level = 11,
-                type = ZoneColorType.RIVAL,
-                areaSqM = TerritoryCaptureEngine.calculatePolygonAreaSqM(rivalPoly1),
-                center = rivalCenter1,
-                polygon = rivalPoly1
-            ),
-            DemoZone(
-                id = "demo_ally_silvercrest",
-                name = "Silvercrest Keep (Demo)",
-                ownerName = "Kewal Chhetri",
-                level = 14,
-                type = ZoneColorType.ALLIED,
-                areaSqM = TerritoryCaptureEngine.calculatePolygonAreaSqM(alliedPoly),
-                center = alliedCenter,
-                polygon = alliedPoly
-            ),
-            DemoZone(
-                id = "demo_available_meadow",
-                name = "Emerald Vale (Available)",
-                ownerName = "Unclaimed",
-                level = 0,
-                type = ZoneColorType.AVAILABLE,
-                areaSqM = TerritoryCaptureEngine.calculatePolygonAreaSqM(neutralPoly),
-                center = neutralCenter,
-                polygon = neutralPoly
-            ),
-            DemoZone(
-                id = "demo_bonus_relic",
-                name = "Golden Relic Shrine (2x XP)",
-                ownerName = "Bonus Zone",
-                level = 0,
-                type = ZoneColorType.BONUS_GOLD,
-                areaSqM = TerritoryCaptureEngine.calculatePolygonAreaSqM(bonusPoly),
-                center = bonusCenter,
-                polygon = bonusPoly
-            )
-        )
-    }
-
-    fun generateSimulatedRoute(center: GeoPointData, shape: DemoLoopShape): List<GeoPointData> {
-        val base = when (shape) {
-            DemoLoopShape.CITADEL_HEX -> generatePolygonAround(
-                center = GeoPointData(center.lat + 0.0002, center.lng - 0.0002),
-                radiusLatDeg = 0.00088,
-                radiusLngDeg = 0.00105,
-                sides = 14,
-                phaseOffset = 0.2,
-                irregularity = 0.08
-            )
-            DemoLoopShape.ROYAL_CROWN -> generatePolygonAround(
-                center = GeoPointData(center.lat - 0.0004, center.lng - 0.0003),
-                radiusLatDeg = 0.00112,
-                radiusLngDeg = 0.00130,
-                sides = 16,
-                phaseOffset = 0.6,
-                irregularity = 0.10
-            )
-            DemoLoopShape.RIVAL_RAID -> generatePolygonAround(
-                // Deliberately overlaps Ironhold Bastion so users can test Multiplayer Battle triggering!
-                center = GeoPointData(center.lat + 0.0016, center.lng + 0.0017),
-                radiusLatDeg = 0.00098,
-                radiusLngDeg = 0.00115,
-                sides = 14,
-                phaseOffset = 0.3,
-                irregularity = 0.07
-            )
-        }
-        // Close loop cleanly within 3 meters of start
-        return base + base.first()
-    }
-
-    fun sampleDemoLeaderboardKingdoms(): List<Kingdom> = listOf(
-        Kingdom(
-            id = "demo_k1",
-            ownerId = "demo_u1",
-            ownerDisplayName = "Aman Thapa (Demo)",
-            kingdomName = "Ironhold Bastion",
-            avatarId = "crimson_lord",
-            bannerColor = "red",
-            bannerEmblem = "sword",
-            level = 15L,
-            xp = 18400L,
-            totalSteps = 164320L,
-            weeklySteps = 42800L,
-            monthlySteps = 128400L,
-            totalAreaSqM = 2_840_000.0,
-            territoryCount = 12L,
-            battlesWon = 9L,
-            battlesLost = 2L,
-            population = 14200L,
-            strength = 7620L,
-            country = "United States",
-            state = "California",
-            city = "San Francisco"
-        ),
-        Kingdom(
-            id = "demo_k2",
-            ownerId = "demo_u2",
-            ownerDisplayName = "Kewal Chhetri (Demo)",
-            kingdomName = "Silvercrest Keep",
-            avatarId = "azure_warden",
-            bannerColor = "blue",
-            bannerEmblem = "shield",
-            level = 14L,
-            xp = 16120L,
-            totalSteps = 142890L,
-            weeklySteps = 38100L,
-            monthlySteps = 112900L,
-            totalAreaSqM = 2_190_000.0,
-            territoryCount = 10L,
-            battlesWon = 7L,
-            battlesLost = 3L,
-            population = 11850L,
-            strength = 6740L,
-            country = "United States",
-            state = "California",
-            city = "San Francisco"
-        ),
-        Kingdom(
-            id = "demo_k3",
-            ownerId = "demo_u3",
-            ownerDisplayName = "Mukesh Rai (Demo)",
-            kingdomName = "Shadowpeak Spire",
-            avatarId = "emerald_ranger",
-            bannerColor = "green",
-            bannerEmblem = "castle",
-            level = 12L,
-            xp = 12950L,
-            totalSteps = 128430L,
-            weeklySteps = 31250L,
-            monthlySteps = 98400L,
-            totalAreaSqM = 1_650_000.0,
-            territoryCount = 8L,
-            battlesWon = 6L,
-            battlesLost = 4L,
-            population = 8900L,
-            strength = 5480L,
-            country = "United States",
-            state = "California",
-            city = "Oakland"
-        ),
-        Kingdom(
-            id = "demo_k4",
-            ownerId = "demo_u4",
-            ownerDisplayName = "Sabita Sharma (Demo)",
-            kingdomName = "Sunspire Citadel",
-            avatarId = "golden_queen",
-            bannerColor = "gold",
-            bannerEmblem = "crown",
-            level = 11L,
-            xp = 11200L,
-            totalSteps = 115780L,
-            weeklySteps = 29400L,
-            monthlySteps = 86200L,
-            totalAreaSqM = 1_420_000.0,
-            territoryCount = 7L,
-            battlesWon = 5L,
-            battlesLost = 2L,
-            population = 7400L,
-            strength = 4910L,
-            country = "United States",
-            state = "New York",
-            city = "New York"
-        )
-    )
 }

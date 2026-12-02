@@ -4,11 +4,11 @@
     <string name="nav_home">Home</string>
     <string name="nav_map">Map</string>
     <string name="nav_battle">Battle</string>
-    <string name="nav_leaderboard">Ranks</string>
+    <string name="nav_rewards">Rewards</string>
+    <string name="nav_arena">Arena</string>
     <string name="nav_profile">Profile</string>
     <string name="start_capture">Start Capture</string>
     <string name="sign_in_google">Continue with Google</string>
-    <string name="demo_mode_label">DEMO MODE — SIMULATED</string>
     <string name="notification_channel_tracking">Step Tracking Service</string>
     <string name="notification_channel_tracking_desc">Active GPS walk and territory capture progress</string>
     <string name="safety_warning_title">Walk Safely, Sovereign</string>

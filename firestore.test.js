@@ -7,10 +7,11 @@ const { test, before, after, beforeEach } = require("node:test");
 const fs = require("node:fs");
 
 let testEnv;
-const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
+const PROJECT_ID = process.env.GCP_PROJECT || "kingdom-walker-dc2e9";
 const ALICE_UID = "alice_sovereign_1";
 const BOB_UID = "bob_rival_2";
 const CHARLIE_UID = "charlie_outsider_3";
+const ADMIN_UID = "admin_operator_99";
 
 const [emulatorHost, emulatorPortStr] = (
   process.env.FIRESTORE_EMULATOR_HOST || "127.0.0.1:8085"
@@ -45,181 +46,350 @@ beforeEach(async () => {
   }
 });
 
-// 1. Unauthenticated access denied everywhere
-test("Unauthenticated users are denied across all collections", async () => {
+// 1. Default-deny: Unauthenticated access denied across every collection
+test("1. Unauthenticated users are denied across all collections", async () => {
   const unauth = testEnv.unauthenticatedContext().firestore();
+  await assertFails(unauth.collection("appConfig").doc("rewards").get());
   await assertFails(unauth.collection("users").doc(ALICE_UID).get());
   await assertFails(unauth.collection("kingdoms").where("publicVisible", "==", true).get());
   await assertFails(unauth.collection("territories").where("status", "in", ["CLAIMED", "CONTESTED"]).get());
   await assertFails(unauth.collection("battles").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(unauth.collection("payoutRequests").where("userId", "==", ALICE_UID).get());
   await assertFails(unauth.collection("alliances").where("publicVisible", "==", true).get());
+  await assertFails(unauth.collection("playSubscriptionReceipts").doc("abc123").get());
+  await assertFails(unauth.collection("unknownCollection").doc("x").get());
 });
 
-// 2. Private user profile PII isolation & Kotlin payload parity
-test("Users collection enforces owner PII isolation, strict schema, and immutable createdAt", async () => {
+// 2. AppConfig feature flag: signed-in read-only, client write blocked
+test("2. AppConfig allows signed-in doc get and blocks listing or client writes", async () => {
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("appConfig").doc("rewards").set({
+      realMoneyWithdrawalsEnabled: false,
+      minWithdrawalCoins: 100000,
+      coinsPerInr: 1000,
+      dailyAdCap: 10,
+      coinsPerRewardedAd: 15,
+    });
+  });
+
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, { admin: true }).firestore();
+
+  await assertSucceeds(alice.collection("appConfig").doc("rewards").get());
+  await assertFails(alice.collection("appConfig").get());
+  await assertFails(
+    alice.collection("appConfig").doc("rewards").update({ realMoneyWithdrawalsEnabled: true })
+  );
+  await assertFails(
+    admin.collection("appConfig").doc("rewards").update({ realMoneyWithdrawalsEnabled: true })
+  );
+});
+
+// 3. Users profile: zero-initialized create allowed; economic/progression/subscription tampering DENIED
+test("3. Users enforce PII isolation, zero-value initial create, and block client balance/step/subscription writes", async () => {
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bob = testEnv.authenticatedContext(BOB_UID).firestore();
-  const created = pastDate(10000);
+  const ts = pastDate(10000);
 
-  // Exact Kotlin StepKingdomRepository.createInitialProfileAndKingdom payload (no @DocumentId `id`)
+  // Reject creating a profile with pre-inflated coins or Pro subscription
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      fullName: "Alice",
+      kingdomName: "Alice Keep",
+      level: 1,
+      xp: 0,
+      coins: 999999,
+      subscriptionActive: false,
+      subscriptionTier: "FREE",
+      subscriptionPlan: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      fullName: "Alice",
+      kingdomName: "Alice Keep",
+      level: 1,
+      xp: 0,
+      coins: 0,
+      subscriptionActive: true,
+      subscriptionTier: "PRO",
+      subscriptionPlan: "yearly",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Valid zero-initialized profile creation succeeds
   await assertSucceeds(
     alice.collection("users").doc(ALICE_UID).set({
       userId: ALICE_UID,
       fullName: "Roshan Prasad",
-      kingdomName: "Roshan's Keep",
+      kingdomName: "Gangtok Keep",
       email: "roshan@example.com",
       avatarId: "royal_knight",
       bannerColor: "purple",
       bannerEmblem: "crown",
       level: 1,
       xp: 0,
-      coins: 150,
-      shields: 1,
+      coins: 0,
+      cashBalance: 0,
+      totalCashEarned: 0,
+      claimedMilestoneKeys: [],
+      shields: 0,
       totalSteps: 0,
       todaySteps: 0,
-      todayDistanceMeters: 0.0,
+      todayDistanceMeters: 0,
       todayCalories: 0,
       todayDurationSec: 0,
-      totalAreaSqM: 0.0,
+      totalAreaSqM: 0,
       territoryCount: 0,
       battlesWon: 0,
       battlesLost: 0,
-      streakDays: 1,
+      streakDays: 0,
       lastDailyRewardDay: 0,
       lastDailyRewardEpochDay: 0,
       hideHomeZone: true,
       safetyWarningsEnabled: true,
       notificationsEnabled: true,
       darkModeEnabled: true,
-      demoModeEnabled: false,
-      country: "United States",
-      state: "California",
-      city: "San Francisco",
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-
-  // Bob CANNOT read or update Alice's private PII document
-  await assertFails(bob.collection("users").doc(ALICE_UID).get());
-  await assertFails(bob.collection("users").doc(ALICE_UID).update({ kingdomName: "Hacked" }));
-
-  // Alice partial update succeeds
-  await assertSucceeds(
-    alice.collection("users").doc(ALICE_UID).update({
-      demoModeEnabled: true,
-      updatedAt: pastDate(1000),
-    })
-  );
-
-  // Reject ghost field / shadow update
-  await assertFails(
-    alice.collection("users").doc(ALICE_UID).update({
-      isAdmin: true,
-      updatedAt: pastDate(500),
-    })
-  );
-
-  // Reject immutable createdAt modification
-  await assertFails(
-    alice.collection("users").doc(ALICE_UID).update({
-      createdAt: pastDate(100),
-      updatedAt: pastDate(100),
-    })
-  );
-
-  // Reject future timestamp tampering
-  await assertFails(
-    bob.collection("users").doc(BOB_UID).set({
-      userId: BOB_UID,
-      fullName: "Bob",
-      kingdomName: "Bob Realm",
-      level: 1,
-      xp: 0,
-      createdAt: new Date(Date.now() + 60000),
-      updatedAt: new Date(Date.now() + 60000),
-    })
-  );
-
-  // Reject @DocumentId `id` field in create payload
-  await assertFails(
-    bob.collection("users").doc(BOB_UID).set({
-      id: BOB_UID,
-      userId: BOB_UID,
-      fullName: "Bob",
-      kingdomName: "Bob Realm",
-      level: 1,
-      xp: 0,
-      createdAt: created,
-      updatedAt: created,
-    })
-  );
-});
-
-// 3. User-scoped subcollections (walkingSessions, challenges, achievements, notifications)
-test("User subcollections isolate reads/writes to owner and allow empty list", async () => {
-  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
-  const ts = pastDate(5000);
-
-  // Empty subcollection list succeeds for owner, fails for others
-  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("walkingSessions").get());
-  await assertFails(bob.collection("users").doc(ALICE_UID).collection("walkingSessions").get());
-
-  // Create walking session mirroring Kotlin repository
-  await assertSucceeds(
-    alice.collection("users").doc(ALICE_UID).collection("walkingSessions").doc("sess_1").set({
-      userId: ALICE_UID,
-      steps: 1450,
-      distanceMeters: 1120.5,
-      durationSeconds: 780,
-      calories: 61,
-      avgSpeedMps: 1.43,
-      maxSpeedMps: 1.85,
-      capturedAreaSqM: 28500.0,
-      loopClosed: true,
-      antiCheatStatus: "VERIFIED",
-      simulated: false,
-      routePoints: [
-        { lat: 37.769, lng: -122.486 },
-        { lat: 37.770, lng: -122.485 },
-        { lat: 37.768, lng: -122.484 },
-      ],
+      country: "India",
+      state: "Sikkim",
+      city: "Gangtok",
+      platform: "android",
+      subscriptionActive: false,
+      subscriptionTier: "FREE",
+      subscriptionPlan: "",
+      adsWatchedToday: 0,
+      lastAdWatchEpochDay: 0,
       createdAt: ts,
       updatedAt: ts,
     })
   );
 
-  // Create challenge & claim update
+  // Cross-user PII read & collection list denied
+  await assertFails(bob.collection("users").doc(ALICE_UID).get());
+  await assertFails(alice.collection("users").get());
+
+  // Cosmetic/preference update succeeds for owner
   await assertSucceeds(
-    alice.collection("users").doc(ALICE_UID).collection("challenges").doc("daily_5k").set({
+    alice.collection("users").doc(ALICE_UID).update({
+      kingdomName: "Sikkim Crown",
+      hideHomeZone: false,
+      updatedAt: pastDate(1000),
+    })
+  );
+
+  // Client MUST NOT modify coins, cashBalance, totalSteps, xp, level, subscription, or adsWatchedToday
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({ coins: 500000, updatedAt: pastDate(900) })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({ cashBalance: 500.0, updatedAt: pastDate(800) })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({ totalSteps: 100000, updatedAt: pastDate(700) })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({ todaySteps: 25000, updatedAt: pastDate(600) })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      subscriptionActive: true,
+      subscriptionTier: "PRO",
+      subscriptionPlan: "monthly",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({ adsWatchedToday: 1, updatedAt: pastDate(400) })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      claimedMilestoneKeys: ["steps_5000_2026_12_02"],
+      updatedAt: pastDate(300),
+    })
+  );
+});
+
+// 4. Private subcollections: owner read-only; ALL client writes blocked (except notification read/delete)
+test("4. Subcollections isolate GPS routes & rewards to owner and block client writes", async () => {
+  const ts = pastDate(5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("users").doc(ALICE_UID).collection("walkingSessions").doc("sess_1").set({
+      userId: ALICE_UID,
+      steps: 2400,
+      distanceMeters: 1850,
+      durationSeconds: 1200,
+      antiCheatStatus: "VERIFIED",
+      routePoints: [{ lat: 27.3389, lng: 88.6065 }],
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("rewardClaims").doc("daily_20789").set({
+      userId: ALICE_UID,
+      rewardKey: "daily_20789",
+      title: "Day 1 Check-In",
+      category: "DAILY_CHECKIN",
+      coinsEarned: 15,
+      cashEarned: 0,
+      platform: "android",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("users").doc(ALICE_UID).collection("challenges").doc("daily_5k").set({
       userId: ALICE_UID,
       title: "Walk 5,000 Steps",
-      description: "Complete this royal quest.",
-      category: "STEPS",
       targetValue: 5000,
-      currentValue: 5000,
-      rewardXp: 250,
-      rewardCoins: 125,
+      currentValue: 2400,
       claimed: false,
       periodType: "DAILY",
       createdAt: ts,
       updatedAt: ts,
-    })
-  );
-  await assertSucceeds(
-    alice.collection("users").doc(ALICE_UID).collection("challenges").doc("daily_5k").update({
-      claimed: true,
-      updatedAt: pastDate(1000),
+    });
+    await db.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_1").set({
+      userId: ALICE_UID,
+      type: "WELCOME",
+      title: "Welcome",
+      message: "Welcome to Kingdom Walker",
+      read: false,
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+
+  // Owner can read own subcollections; Bob cannot
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("walkingSessions").get());
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("rewardClaims").get());
+  await assertSucceeds(alice.collection("users").doc(ALICE_UID).collection("challenges").get());
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("walkingSessions").get());
+  await assertFails(bob.collection("users").doc(ALICE_UID).collection("rewardClaims").get());
+
+  // Clients cannot write walkingSessions, rewardClaims, challenges, achievements, or forge notifications
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("walkingSessions").doc("fake").set({
+      userId: ALICE_UID,
+      steps: 50000,
+      distanceMeters: 40000,
+      durationSeconds: 300,
+      antiCheatStatus: "VERIFIED",
+      createdAt: ts,
+      updatedAt: ts,
     })
   );
   await assertFails(
-    bob.collection("users").doc(ALICE_UID).collection("challenges").doc("daily_5k").get()
+    alice.collection("users").doc(ALICE_UID).collection("rewardClaims").doc("fake_claim").set({
+      userId: ALICE_UID,
+      rewardKey: "fake",
+      title: "Free Coins",
+      category: "REWARDED_AD",
+      coinsEarned: 100000,
+      cashEarned: 100,
+      platform: "android",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("challenges").doc("daily_5k").update({
+      currentValue: 5000,
+      claimed: true,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).collection("notifications").doc("fake_n").set({
+      userId: ALICE_UID,
+      type: "SYSTEM",
+      title: "Spoof",
+      message: "Spoof",
+      read: false,
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Owner CAN mark notification read or delete it
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_1").update({
+      read: true,
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("notifications").doc("notif_1").delete()
   );
 });
 
-// 4. Public Kingdoms leaderboard queries & owner-only mutation
-test("Kingdoms allow filtered publicVisible query and block unfiltered list & rival edits", async () => {
+// 5. Payout Requests: owner & admin reads only; ALL client writes blocked
+test("5. PayoutRequests isolate payment destinations to owner/admin and block all client writes", async () => {
+  const ts = pastDate(5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("payoutRequests").doc("payout_1").set({
+      userId: ALICE_UID,
+      userName: "Roshan Prasad",
+      userEmail: "roshan@example.com",
+      payoutMethod: "UPI",
+      payoutDestination: "roshan@upi",
+      coinsRedeemed: 100000,
+      cashAmount: 100.0,
+      currency: "INR",
+      status: "PENDING",
+      platform: "android",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, { admin: true }).firestore();
+
+  // Owner filtered query & direct get succeed
+  await assertSucceeds(alice.collection("payoutRequests").doc("payout_1").get());
+  await assertSucceeds(alice.collection("payoutRequests").where("userId", "==", ALICE_UID).get());
+
+  // Unfiltered query by non-admin fails; Bob cannot read Alice's payout destination
+  await assertFails(alice.collection("payoutRequests").get());
+  await assertFails(bob.collection("payoutRequests").doc("payout_1").get());
+  await assertFails(bob.collection("payoutRequests").where("userId", "==", ALICE_UID).get());
+
+  // Admin with custom claim can read and list payout requests for review
+  await assertSucceeds(admin.collection("payoutRequests").doc("payout_1").get());
+  await assertSucceeds(admin.collection("payoutRequests").get());
+
+  // Clients (even owner or admin via client SDK) cannot directly create, approve, or delete payout docs
+  await assertFails(
+    alice.collection("payoutRequests").doc("payout_2").set({
+      userId: ALICE_UID,
+      userName: "Roshan",
+      payoutMethod: "UPI",
+      payoutDestination: "roshan@upi",
+      coinsRedeemed: 100000,
+      cashAmount: 100.0,
+      currency: "INR",
+      status: "PENDING",
+      platform: "android",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+  await assertFails(
+    alice.collection("payoutRequests").doc("payout_1").update({ status: "PAID", updatedAt: pastDate(500) })
+  );
+  await assertFails(alice.collection("payoutRequests").doc("payout_1").delete());
+});
+
+// 6. Kingdoms: public filtered reads, cosmetic owner updates only; stats blocked
+test("6. Kingdoms allow filtered leaderboard queries and block client stat inflation", async () => {
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bob = testEnv.authenticatedContext(BOB_UID).firestore();
   const ts = pastDate(5000);
@@ -227,8 +397,8 @@ test("Kingdoms allow filtered publicVisible query and block unfiltered list & ri
   await assertSucceeds(
     alice.collection("kingdoms").doc(ALICE_UID).set({
       ownerId: ALICE_UID,
-      ownerDisplayName: "Roshan Prasad",
-      kingdomName: "Roshan's Keep",
+      ownerDisplayName: "Roshan",
+      kingdomName: "Gangtok Keep",
       avatarId: "royal_knight",
       bannerColor: "purple",
       bannerEmblem: "crown",
@@ -237,170 +407,125 @@ test("Kingdoms allow filtered publicVisible query and block unfiltered list & ri
       totalSteps: 0,
       weeklySteps: 0,
       monthlySteps: 0,
-      totalAreaSqM: 0.0,
+      totalAreaSqM: 0,
       territoryCount: 0,
       battlesWon: 0,
       battlesLost: 0,
-      population: 120,
-      strength: 150,
-      country: "United States",
-      state: "California",
-      city: "San Francisco",
+      population: 100,
+      strength: 100,
+      country: "India",
+      state: "Sikkim",
+      city: "Gangtok",
       publicVisible: true,
       createdAt: ts,
       updatedAt: ts,
     })
   );
 
-  // Filtered Kotlin query succeeds
+  // Filtered query works; unfiltered denied
   await assertSucceeds(bob.collection("kingdoms").where("publicVisible", "==", true).get());
-  // Unfiltered query is rejected
   await assertFails(bob.collection("kingdoms").get());
-  // Bob cannot overwrite Alice's kingdom
-  await assertFails(bob.collection("kingdoms").doc(ALICE_UID).update({ xp: 99999, updatedAt: pastDate(500) }));
-});
 
-// 5. Territories polygon creation, filtered map query & ownership validation
-test("Territories enforce valid polygons, filtered map list, and ownership checks", async () => {
-  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
-  const ts = pastDate(5000);
-
+  // Cosmetic edit succeeds
   await assertSucceeds(
-    alice.collection("territories").doc("terr_1").set({
-      ownerId: ALICE_UID,
-      kingdomId: ALICE_UID,
-      kingdomName: "Roshan's Keep",
-      ownerLevel: 2,
-      areaSqM: 28500.0,
-      stepsUsed: 1450,
-      distanceMeters: 1120.0,
-      centerLat: 37.769,
-      centerLng: -122.486,
-      polygonPoints: [
-        { lat: 37.769, lng: -122.486 },
-        { lat: 37.770, lng: -122.485 },
-        { lat: 37.768, lng: -122.484 },
-      ],
-      walkingSessionId: "sess_1",
-      status: "CLAIMED",
-      simulated: false,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Kotlin map query succeeds; unfiltered query fails
-  await assertSucceeds(
-    bob.collection("territories").where("status", "in", ["CLAIMED", "CONTESTED"]).get()
-  );
-  await assertFails(bob.collection("territories").get());
-
-  // Reject identity spoofing on create
-  await assertFails(
-    bob.collection("territories").doc("terr_spoof").set({
-      ownerId: ALICE_UID,
-      kingdomId: ALICE_UID,
-      kingdomName: "Spoof",
-      areaSqM: 1200.0,
-      polygonPoints: [
-        { lat: 37.769, lng: -122.486 },
-        { lat: 37.770, lng: -122.485 },
-        { lat: 37.768, lng: -122.484 },
-      ],
-      status: "CLAIMED",
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-});
-
-// 6. Battles: participant isolation, own-step-only sync, and terminal state lock
-test("Battles enforce participant scoping, per-player step updates, and terminal COMPLETED lock", async () => {
-  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bob = testEnv.authenticatedContext(BOB_UID).firestore();
-  const charlie = testEnv.authenticatedContext(CHARLIE_UID).firestore();
-  const ts = pastDate(5000);
-
-  await assertSucceeds(
-    alice.collection("battles").doc("battle_1").set({
-      attackerId: ALICE_UID,
-      attackerName: "Roshan",
-      attackerKingdomName: "Roshan's Keep",
-      attackerAvatarId: "royal_knight",
-      attackerLevel: 3,
-      defenderId: BOB_UID,
-      defenderName: "Aman",
-      defenderKingdomName: "Ironhold",
-      defenderAvatarId: "crimson_lord",
-      defenderLevel: 4,
-      memberUids: [ALICE_UID, BOB_UID],
-      territoryId: "terr_bob_1",
-      contestedAreaSqM: 34000.0,
-      attackerSteps: 0,
-      defenderSteps: 0,
-      status: "ACTIVE",
-      durationHours: 24,
-      startsAtMillis: Date.now() - 10000,
-      endsAtMillis: Date.now() + 86400000,
-      simulated: false,
-      createdAt: ts,
-      updatedAt: ts,
-    })
-  );
-
-  // Scoped participant query succeeds; outsider cannot read or list
-  await assertSucceeds(alice.collection("battles").where("memberUids", "array-contains", ALICE_UID).get());
-  await assertFails(charlie.collection("battles").doc("battle_1").get());
-  await assertFails(charlie.collection("battles").get());
-
-  // Attacker updates own steps (succeeds), cannot spoof defenderSteps (fails)
-  await assertSucceeds(
-    alice.collection("battles").doc("battle_1").update({
-      attackerSteps: 1250,
+    alice.collection("kingdoms").doc(ALICE_UID).update({
+      kingdomName: "Himalayan Crown",
       updatedAt: pastDate(1000),
     })
   );
-  await assertFails(
-    alice.collection("battles").doc("battle_1").update({
-      defenderSteps: 999,
-      updatedAt: pastDate(900),
-    })
-  );
 
-  // Complete battle -> terminal state locked!
-  await assertSucceeds(
-    alice.collection("battles").doc("battle_1").update({
-      status: "COMPLETED",
-      attackerSteps: 1250,
-      defenderSteps: 800,
-      winnerId: ALICE_UID,
-      winnerKingdomName: "Roshan's Keep",
+  // Stat inflation denied even for owner
+  await assertFails(
+    alice.collection("kingdoms").doc(ALICE_UID).update({
+      totalAreaSqM: 999999,
       updatedAt: pastDate(500),
     })
   );
-
-  // Any subsequent update after COMPLETED must fail (Terminal State Lock)
   await assertFails(
-    bob.collection("battles").doc("battle_1").update({
-      defenderSteps: 9999,
-      updatedAt: pastDate(100),
+    alice.collection("kingdoms").doc(ALICE_UID).update({
+      battlesWon: 50,
+      updatedAt: pastDate(400),
     })
   );
 });
 
-// 7. Friendships & Alliances
-test("Friendships isolate to participants and Alliances allow publicVisible queries", async () => {
+// 7. Territories & Battles: backend-only ownership transfers and battle resolution
+test("7. Territories and Battles prevent unauthorized ownership transfer and battle spoofing", async () => {
+  const ts = pastDate(5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("territories").doc("terr_1").set({
+      ownerId: BOB_UID,
+      kingdomId: BOB_UID,
+      kingdomName: "Ironhold",
+      ownerLevel: 3,
+      areaSqM: 12000,
+      polygonPoints: [
+        { lat: 27.338, lng: 88.606 },
+        { lat: 27.339, lng: 88.607 },
+        { lat: 27.337, lng: 88.608 },
+      ],
+      status: "CONTESTED",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+    await db.collection("battles").doc("battle_1").set({
+      attackerId: ALICE_UID,
+      defenderId: BOB_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      territoryId: "terr_1",
+      contestedAreaSqM: 12000,
+      attackerSteps: 500,
+      defenderSteps: 600,
+      status: "ACTIVE",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const charlie = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+
+  // Filtered territory read succeeds; client create/update/transfer/delete ALL denied
+  await assertSucceeds(
+    alice.collection("territories").where("status", "in", ["CLAIMED", "CONTESTED"]).get()
+  );
+  await assertFails(alice.collection("territories").get());
+  await assertFails(
+    alice.collection("territories").doc("terr_1").update({
+      ownerId: ALICE_UID,
+      kingdomId: ALICE_UID,
+      status: "CLAIMED",
+      updatedAt: pastDate(500),
+    })
+  );
+  await assertFails(alice.collection("territories").doc("terr_1").delete());
+
+  // Battle participant read succeeds; outsider denied; client step spoof & self-win denied
+  await assertSucceeds(alice.collection("battles").where("memberUids", "array-contains", ALICE_UID).get());
+  await assertFails(charlie.collection("battles").doc("battle_1").get());
+  await assertFails(
+    alice.collection("battles").doc("battle_1").update({
+      attackerSteps: 99999,
+      status: "COMPLETED",
+      winnerId: ALICE_UID,
+      updatedAt: pastDate(500),
+    })
+  );
+});
+
+// 8. Friendships: only recipient can accept/decline; requester cannot self-accept
+test("8. Friendships allow requester creation and restrict accept/decline strictly to recipient", async () => {
   const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
   const bob = testEnv.authenticatedContext(BOB_UID).firestore();
   const charlie = testEnv.authenticatedContext(CHARLIE_UID).firestore();
   const ts = pastDate(5000);
 
   await assertSucceeds(
-    alice.collection("friendships").doc("f_1").set({
+    alice.collection("friendships").doc("f_alice_bob").set({
       requesterId: ALICE_UID,
       requesterName: "Roshan",
-      requesterKingdomName: "Roshan's Keep",
+      requesterKingdomName: "Gangtok Keep",
       recipientId: BOB_UID,
       recipientName: "Aman",
       recipientKingdomName: "Ironhold",
@@ -410,32 +535,58 @@ test("Friendships isolate to participants and Alliances allow publicVisible quer
       updatedAt: ts,
     })
   );
-  await assertSucceeds(bob.collection("friendships").where("memberUids", "array-contains", BOB_UID).get());
-  await assertFails(charlie.collection("friendships").doc("f_1").get());
+
+  // Outsider cannot read
+  await assertFails(charlie.collection("friendships").doc("f_alice_bob").get());
+  // Requester cannot self-accept
+  await assertFails(
+    alice.collection("friendships").doc("f_alice_bob").update({
+      status: "ACCEPTED",
+      updatedAt: pastDate(1000),
+    })
+  );
+  // Recipient CAN accept
   await assertSucceeds(
-    bob.collection("friendships").doc("f_1").update({
+    bob.collection("friendships").doc("f_alice_bob").update({
       status: "ACCEPTED",
       updatedAt: pastDate(500),
     })
   );
+});
 
-  await assertSucceeds(
-    alice.collection("alliances").doc("ally_1").set({
-      name: "Crown Walkers",
-      tag: "CRWN",
-      emblem: "shield",
-      description: "March together.",
+// 9. PlaySubscriptionReceipts & Alliances
+test("9. PlaySubscriptionReceipts are completely hidden and Alliances block direct client writes", async () => {
+  const ts = pastDate(5000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    await db.collection("playSubscriptionReceipts").doc("hash_1").set({
+      userId: ALICE_UID,
+      productId: "step_kingdom_pro_monthly",
+      plan: "monthly",
+      platform: "android",
+      expiresAtMillis: Date.now() + 86400000,
+      verifiedAt: ts,
+    });
+    await db.collection("alliances").doc("ally_1").set({
+      name: "Himalayan Walkers",
+      tag: "HMLY",
       leaderId: ALICE_UID,
-      leaderName: "Roshan",
       memberUids: [ALICE_UID],
       memberCount: 1,
-      totalAreaSqM: 28500.0,
-      totalSteps: 1450,
       publicVisible: true,
       createdAt: ts,
       updatedAt: ts,
-    })
+    });
+  });
+
+  const alice = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const admin = testEnv.authenticatedContext(ADMIN_UID, { admin: true }).firestore();
+
+  await assertFails(alice.collection("playSubscriptionReceipts").doc("hash_1").get());
+  await assertFails(admin.collection("playSubscriptionReceipts").doc("hash_1").get());
+  await assertSucceeds(alice.collection("alliances").where("publicVisible", "==", true).get());
+  await assertFails(alice.collection("alliances").get());
+  await assertFails(
+    alice.collection("alliances").doc("ally_1").update({ totalAreaSqM: 999999, updatedAt: pastDate(500) })
   );
-  await assertSucceeds(bob.collection("alliances").where("publicVisible", "==", true).get());
-  await assertFails(bob.collection("alliances").get());
 });

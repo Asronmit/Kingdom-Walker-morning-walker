@@ -29,21 +29,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MilitaryTech
 import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.WorkspacePremium
+import androidx.compose.material.icons.outlined.CardGiftcard
 import androidx.compose.material.icons.outlined.EmojiEvents
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Map
 import androidx.compose.material.icons.outlined.Person
-import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,7 +77,6 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.model.ProgressionRules
 import com.example.ui.theme.DangerCrimson
-import com.example.ui.theme.DemoAmber
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.LocalStepKingdomColors
 import com.example.ui.theme.MidnightNavy
@@ -99,8 +98,8 @@ import kotlin.math.sin
 enum class AppTab(val label: String, val tag: String) {
     HOME("Home", "tab_home"),
     MAP("Map", "tab_map"),
-    BATTLE("Battle", "tab_battle"),
-    LEADERBOARD("Ranks", "tab_leaderboard"),
+    REWARDS("Rewards", "tab_rewards"),
+    ARENA("Arena", "tab_arena"),
     PROFILE("Profile", "tab_profile")
 }
 
@@ -333,52 +332,6 @@ fun AvatarBadge(
 }
 
 @Composable
-fun DemoModeBadge(
-    modifier: Modifier = Modifier,
-    onDisable: (() -> Unit)? = null
-) {
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("demo_mode_banner"),
-        shape = RoundedCornerShape(12.dp),
-        color = DemoAmber.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, DemoAmber.copy(alpha = 0.65f))
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                Icon(
-                    imageVector = Icons.Filled.Science,
-                    contentDescription = "Demo mode active",
-                    tint = DemoAmber,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = "DEMO MODE — Simulated GPS, sample kingdoms & test battles",
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = DemoAmber,
-                    maxLines = 2
-                )
-            }
-            if (onDisable != null) {
-                TextButton(
-                    onClick = onDisable,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("disable_demo_banner_btn")
-                ) {
-                    Text("Live GPS", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun StepKingdomBottomBar(
     selectedTab: AppTab,
     activeBattleCount: Int,
@@ -403,8 +356,8 @@ fun StepKingdomBottomBar(
                 val icon = when (tab) {
                     AppTab.HOME -> if (selected) Icons.Filled.Home else Icons.Outlined.Home
                     AppTab.MAP -> if (selected) Icons.Filled.Map else Icons.Outlined.Map
-                    AppTab.BATTLE -> if (selected) Icons.Filled.Shield else Icons.Outlined.Shield
-                    AppTab.LEADERBOARD -> if (selected) Icons.Filled.EmojiEvents else Icons.Outlined.EmojiEvents
+                    AppTab.REWARDS -> if (selected) Icons.Filled.CardGiftcard else Icons.Outlined.CardGiftcard
+                    AppTab.ARENA -> if (selected) Icons.Filled.EmojiEvents else Icons.Outlined.EmojiEvents
                     AppTab.PROFILE -> if (selected) Icons.Filled.Person else Icons.Outlined.Person
                 }
                 val itemColor = if (selected) {
@@ -432,7 +385,7 @@ fun StepKingdomBottomBar(
                             tint = if (selected) RoyalGold else itemColor,
                             modifier = Modifier.size(23.dp)
                         )
-                        if (tab == AppTab.BATTLE && activeBattleCount > 0) {
+                        if (tab == AppTab.ARENA && activeBattleCount > 0) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
@@ -534,14 +487,6 @@ fun TerritoryCapturedDialog(
                             text = "Territory Captured!",
                             style = MaterialTheme.typography.headlineMedium,
                             color = RoyalGold
-                        )
-                    }
-                    if (data.simulated) {
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            text = "Demo Mode Simulated Loop",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = DemoAmber
                         )
                     }
                     Spacer(Modifier.height(14.dp))

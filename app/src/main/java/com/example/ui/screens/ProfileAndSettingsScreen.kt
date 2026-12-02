@@ -62,13 +62,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ProgressionRules
+import com.example.data.model.RewardRules
 import com.example.data.model.UserAchievement
 import com.example.data.model.UserProfile
 import com.example.data.model.WalkingSession
+import com.example.monetization.SubscriptionBillingState
 import com.example.ui.components.AvatarBadge
 import com.example.ui.components.GlassCard
 import com.example.ui.theme.DangerCrimson
-import com.example.ui.theme.DemoAmber
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.MidnightNavy
 import com.example.ui.theme.NeonCyan
@@ -80,8 +81,10 @@ fun ProfileAndSettingsScreen(
     profile: UserProfile,
     sessions: List<WalkingSession>,
     achievements: List<UserAchievement>,
-    demoModeActive: Boolean,
-    onToggleDemoMode: (Boolean) -> Unit,
+    billingState: SubscriptionBillingState,
+    onSubscribeMonthly: () -> Unit,
+    onSubscribeYearly: () -> Unit,
+    onRestoreSubscription: () -> Unit,
     onUpdateProfile: (
         fullName: String,
         kingdomName: String,
@@ -101,12 +104,13 @@ fun ProfileAndSettingsScreen(
     onDeleteAccount: () -> Unit,
     onSignOut: () -> Unit
 ) {
-    var historyRange by remember { mutableIntStateOf(0) } // 0=Daily, 1=Weekly, 2=Monthly
+    var historyRange by remember { mutableIntStateOf(0) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
+    var showProDialog by remember { mutableStateOf(false) }
 
-    // Zero-permission Android Photo Picker per Google Play Policy!
+    // Zero-permission Android Photo Picker per Google Play Policy
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -124,6 +128,8 @@ fun ProfileAndSettingsScreen(
         }
     }
 
+    val locationSubtitle = listOf(profile.city, profile.country).filter { it.isNotBlank() }.joinToString(", ")
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -139,7 +145,7 @@ fun ProfileAndSettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box {
-                        AvatarBadge(profile.avatarId, profile.fullName, size = 68.dp)
+                        AvatarBadge(profile.avatarId, profile.fullName, size = 66.dp)
                         Surface(
                             shape = RoundedCornerShape(50),
                             color = RoyalGold,
@@ -163,7 +169,10 @@ fun ProfileAndSettingsScreen(
                         Text(profile.fullName, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                         Text(profile.kingdomName, style = MaterialTheme.typography.titleSmall, color = RoyalGold)
                         Text(
-                            "Lv.${profile.level} ${profile.rankTitle} • ${profile.city}, ${profile.country}",
+                            text = buildString {
+                                append("Lv.${profile.level} ${profile.rankTitle}")
+                                if (locationSubtitle.isNotBlank()) append(" • $locationSubtitle")
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -179,12 +188,78 @@ fun ProfileAndSettingsScreen(
                 ) {
                     ProfileMetric("Lifetime Steps", "%,d".format(profile.totalSteps))
                     ProfileMetric("Territory", ProgressionRules.formatArea(profile.totalAreaSqM))
-                    ProfileMetric("Win Rate", "${profile.winRatePercent}%")
+                    ProfileMetric("Cash Earned", RewardRules.formatInr(profile.totalCashEarned))
                 }
             }
         }
 
-        // Walking History Bar Chart (Daily / Weekly / Monthly)
+        // Membership & Ad-Free Pro Card
+        item {
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_membership_card"),
+                goldBorder = profile.subscriptionActive
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = Icons.Filled.WorkspacePremium,
+                            contentDescription = null,
+                            tint = if (profile.subscriptionActive) RoyalGold else NeonCyan,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = if (profile.subscriptionActive) "Step Kingdom Pro (Ad-Free)" else "Free Plan (Ad-Supported)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (profile.subscriptionActive) RoyalGold else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (profile.subscriptionActive) {
+                                    "All banner & video ads are disabled (${profile.subscriptionPlan.ifBlank { "active" }})"
+                                } else {
+                                    "Subscribe to Pro to remove all banner & video ads"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (!profile.subscriptionActive) {
+                        Button(
+                            onClick = { showProDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = RoyalGold, contentColor = MidnightNavy),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.testTag("profile_go_pro_btn")
+                        ) {
+                            Text("Go Pro", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = EmeraldSuccess.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, EmeraldSuccess.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "ACTIVE",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = EmeraldSuccess,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Walking History Bar Chart
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
                 Row(
@@ -192,7 +267,7 @@ fun ProfileAndSettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Walking History", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Walking Activity", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("Daily", "Weekly", "Monthly").forEachIndexed { idx, label ->
                             Surface(
@@ -213,7 +288,7 @@ fun ProfileAndSettingsScreen(
                     else raw
                 }
                 val maxVal = (barValues.maxOrNull() ?: 1000f).coerceAtLeast(500f)
-                Canvas(modifier = Modifier.fillMaxWidth().height(110.dp)) {
+                Canvas(modifier = Modifier.fillMaxWidth().height(96.dp)) {
                     val barCount = barValues.size.coerceAtLeast(1)
                     val gap = 14f
                     val barW = ((size.width - gap * (barCount - 1)) / barCount).coerceIn(18f, 44f)
@@ -232,21 +307,21 @@ fun ProfileAndSettingsScreen(
                 }
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "${sessions.size} recorded walking sessions synced in Cloud Firestore",
+                    text = "${sessions.size} walking sessions synced in Cloud Firestore",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        // Achievement Collection (All 8 Badges)
+        // Achievements
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(22.dp))
+                Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     "Achievements (${achievements.count { it.unlocked }}/${achievements.size})",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
             }
@@ -266,7 +341,7 @@ fun ProfileAndSettingsScreen(
                                         imageVector = if (badge.unlocked) Icons.Filled.WorkspacePremium else Icons.Filled.Lock,
                                         contentDescription = null,
                                         tint = if (badge.unlocked) RoyalGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
@@ -276,8 +351,6 @@ fun ProfileAndSettingsScreen(
                                         maxLines = 1
                                     )
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                Text(badge.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                                 Spacer(Modifier.height(6.dp))
                                 LinearProgressIndicator(
                                     progress = { badge.progressFraction },
@@ -293,46 +366,38 @@ fun ProfileAndSettingsScreen(
             }
         }
 
-        // Settings & Privacy Card
+        // Clean Settings Card (No Demo Mode!)
         item {
             GlassCard(modifier = Modifier.fillMaxWidth()) {
-                Text("Game, Privacy & Safety Settings", style = MaterialTheme.typography.titleMedium, color = RoyalGold)
-                Spacer(Modifier.height(10.dp))
+                Text("Privacy & Settings", style = MaterialTheme.typography.titleMedium, color = RoyalGold)
+                Spacer(Modifier.height(8.dp))
                 SettingToggleRow(
-                    title = "Demo Mode (Simulated GPS & Battles)",
-                    subtitle = "Test territory loops & battles without physically walking",
-                    checked = demoModeActive,
-                    accent = DemoAmber,
-                    testTag = "settings_demo_switch",
-                    onCheckedChange = onToggleDemoMode
-                )
-                SettingToggleRow(
-                    title = "Royal Dark Theme",
-                    subtitle = "Switch between Dark Navy and Light Sovereign mode",
+                    title = "Dark Theme",
+                    subtitle = "Switch between Dark Navy and Light mode",
                     checked = profile.darkModeEnabled,
                     accent = TerritoryPurple,
                     testTag = "settings_theme_switch",
                     onCheckedChange = { onUpdateSettings(null, null, null, it) }
                 )
                 SettingToggleRow(
-                    title = "Hide Sensitive Home Zone",
-                    subtitle = "Masks exact home coordinates from public map views",
+                    title = "Hide Home Zone",
+                    subtitle = "Masks exact home coordinates from public views",
                     checked = profile.hideHomeZone,
                     accent = EmeraldSuccess,
                     testTag = "settings_privacy_switch",
                     onCheckedChange = { onUpdateSettings(it, null, null, null) }
                 )
                 SettingToggleRow(
-                    title = "Pre-Walk Safety Warnings",
-                    subtitle = "Show traffic & boundary safety reminder before capture",
+                    title = "Walk Safety Reminder",
+                    subtitle = "Show safety check before GPS walk capture",
                     checked = profile.safetyWarningsEnabled,
                     accent = NeonCyan,
                     testTag = "settings_safety_switch",
                     onCheckedChange = { onUpdateSettings(null, it, null, null) }
                 )
                 SettingToggleRow(
-                    title = "Royal Notifications",
-                    subtitle = "Alerts for territory attacks, battles, and quests",
+                    title = "Notifications",
+                    subtitle = "Alerts for rewards, payouts, and battles",
                     checked = profile.notificationsEnabled,
                     accent = RoyalGold,
                     testTag = "settings_notif_switch",
@@ -351,7 +416,7 @@ fun ProfileAndSettingsScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Help, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Help, Anti-Cheat & Safety Guide")
+                    Text("How Rewards & Capture Work")
                 }
                 Button(
                     onClick = onSignOut,
@@ -361,7 +426,7 @@ fun ProfileAndSettingsScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
                     Spacer(Modifier.width(8.dp))
-                    Text("Logout")
+                    Text("Sign Out")
                 }
                 TextButton(
                     onClick = { showDeleteDialog = true },
@@ -369,7 +434,7 @@ fun ProfileAndSettingsScreen(
                 ) {
                     Icon(Icons.Filled.DeleteForever, contentDescription = null, tint = DangerCrimson)
                     Spacer(Modifier.width(6.dp))
-                    Text("Delete Account & Kingdom Data", color = DangerCrimson)
+                    Text("Delete Account Data", color = DangerCrimson)
                 }
             }
         }
@@ -383,7 +448,7 @@ fun ProfileAndSettingsScreen(
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Edit Sovereign Profile", color = RoyalGold) },
+            title = { Text("Edit Profile", color = RoyalGold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name") }, singleLine = true)
@@ -412,11 +477,30 @@ fun ProfileAndSettingsScreen(
             title = { Text("Step Kingdom Guide", color = RoyalGold) },
             text = {
                 Text(
-                    "• Walk closed loops of at least 200 steps, 100m distance, and 500 m² area to capture territory.\n\n• Crossing into a rival kingdom launches a 24-hour verified step battle. Highest verified steps win; ties stay with the defender.\n\n• Anti-cheat filters reject vehicle speeds (>15 km/h), GPS teleportation spikes, and self-intersecting routes.\n\n• Enable Demo Mode anytime to simulate walking loops and test battles safely.",
+                    "• Walk daily to complete challenging Step Milestones (5k, 10k, 15k, 25k steps), Daily Check-Ins, and Bonus Quests.\n\n• Free users can also watch up to 10 rewarded ads per day in the Watch & Earn section (+15 Coins per ad).\n\n• Reach 100,000 Step Coins (1,000 Coins = ₹1.00) to convert and withdraw ₹100.00+ via UPI, PayPal, Bank, or Gift Card.\n\n• Upgrade to Step Kingdom Pro to remove all banner and video ads completely.",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
             confirmButton = { TextButton(onClick = { showHelpDialog = false }) { Text("Close", color = RoyalGold) } }
+        )
+    }
+
+    if (showProDialog) {
+        ProSubscriptionDialog(
+            billingState = billingState,
+            onDismiss = { showProDialog = false },
+            onSubscribeMonthly = {
+                showProDialog = false
+                onSubscribeMonthly()
+            },
+            onSubscribeYearly = {
+                showProDialog = false
+                onSubscribeYearly()
+            },
+            onRestore = {
+                showProDialog = false
+                onRestoreSubscription()
+            }
         )
     }
 
@@ -425,7 +509,7 @@ fun ProfileAndSettingsScreen(
             onDismissRequest = { showDeleteDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Delete Account Data?", color = DangerCrimson) },
-            text = { Text("This permanently deletes your Step Kingdom profile and public kingdom record from Cloud Firestore and signs you out.") },
+            text = { Text("This permanently deletes your profile and kingdom record from Cloud Firestore and signs you out.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -476,3 +560,85 @@ private fun SettingToggleRow(
         )
     }
 }
+
+@Composable
+fun ProSubscriptionDialog(
+    billingState: SubscriptionBillingState,
+    onDismiss: () -> Unit,
+    onSubscribeMonthly: () -> Unit,
+    onSubscribeYearly: () -> Unit,
+    onRestore: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.WorkspacePremium, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Step Kingdom Pro", color = RoyalGold)
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Enjoy a completely ad-free Step Kingdom experience. Subscribed Pro members never see banner ads or video ad prompts.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFF0C182D),
+                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !billingState.isPurchasing, onClick = onSubscribeMonthly)
+                        .testTag("pro_plan_monthly_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Monthly Pro", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                            Text("100% Ad-Free • Cancel anytime", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(billingState.monthlyPrice, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = NeonCyan)
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = RoyalGold.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, RoyalGold),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = !billingState.isPurchasing, onClick = onSubscribeYearly)
+                        .testTag("pro_plan_yearly_card")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Yearly Pro (Best Value)", style = MaterialTheme.typography.titleSmall, color = RoyalGold)
+                            Text("100% Ad-Free • Save 33%", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
+                        }
+                        Text(billingState.yearlyPrice, style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold), color = RoyalGold)
+                    }
+                }
+                TextButton(
+                    onClick = onRestore,
+                    modifier = Modifier.align(Alignment.CenterHorizontally).testTag("restore_purchases_btn")
+                ) {
+                    Text("Restore Google Play Purchases", color = NeonCyan)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close", color = Color.White) }
+        }
+    )
+}
+

@@ -54,20 +54,24 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.Alliance
-import com.example.data.model.DemoZone
+import com.example.data.model.Battle
 import com.example.data.model.Friendship
 import com.example.data.model.GeoPointData
 import com.example.data.model.Kingdom
 import com.example.data.model.ProgressionRules
 import com.example.data.model.Territory
 import com.example.data.model.UserProfile
-import com.example.engine.DemoWorldProvider
+import com.example.data.remote.LocalPreferences
+import com.example.engine.TerritoryCaptureEngine
 import com.example.tracking.LiveTrackingSnapshot
+import com.example.tracking.rememberLiveDeviceLocation
 import com.example.ui.components.AvatarBadge
 import com.example.ui.components.GlassCard
 import com.example.ui.components.GoldenCrownEmblem
@@ -82,15 +86,98 @@ import com.example.ui.theme.TerritoryGreen
 import com.example.ui.theme.TerritoryPurple
 import com.example.ui.theme.TerritoryRed
 
-// --- MY KINGDOM MANAGEMENT SCREEN (Matches Prototype #7) ---
+// --- ARENA WRAPPER (Clean 2-Segment Switcher: Ranks | Battles) ---
+
+@Composable
+fun ArenaScreen(
+    profile: UserProfile,
+    currentUserId: String,
+    battles: List<Battle>,
+    kingdoms: List<Kingdom>,
+    friendships: List<Friendship>,
+    alliances: List<Alliance>,
+    initialTab: Int = 0,
+    onRespondToBattle: (String, Boolean) -> Unit,
+    onChallengeKingdom: (Kingdom) -> Unit,
+    onConcludeBattle: (Battle) -> Unit,
+    onGoToMapToWalk: () -> Unit,
+    onSendFriendRequest: (Kingdom) -> Unit,
+    onRespondFriendRequest: (String, Boolean) -> Unit,
+    onCreateAlliance: (String, String, String, String) -> Unit,
+    onJoinAlliance: (Alliance) -> Unit
+) {
+    var arenaTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf("Leaderboard", "Battles").forEachIndexed { idx, label ->
+                val active = arenaTab == idx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (active) TerritoryPurple else Color.Transparent)
+                        .clickable { arenaTab = idx }
+                        .padding(vertical = 10.dp)
+                        .testTag("arena_tab_$idx"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (arenaTab == 0) {
+            LeaderboardScreen(
+                profile = profile,
+                currentUserId = currentUserId,
+                kingdoms = kingdoms,
+                friendships = friendships,
+                alliances = alliances,
+                onSendFriendRequest = onSendFriendRequest,
+                onRespondFriendRequest = onRespondFriendRequest,
+                onChallengeKingdom = onChallengeKingdom,
+                onCreateAlliance = onCreateAlliance,
+                onJoinAlliance = onJoinAlliance
+            )
+        } else {
+            BattleScreen(
+                profile = profile,
+                currentUserId = currentUserId,
+                battles = battles,
+                rivalKingdoms = kingdoms,
+                onRespondToBattle = onRespondToBattle,
+                onChallengeKingdom = onChallengeKingdom,
+                onConcludeBattle = onConcludeBattle,
+                onGoToMapToWalk = onGoToMapToWalk
+            )
+        }
+    }
+}
+
+// --- MY KINGDOM MANAGEMENT SCREEN ---
 
 @Composable
 fun MyKingdomScreen(
     profile: UserProfile,
     currentUserId: String,
     allTerritories: List<Territory>,
-    demoZones: List<DemoZone>,
-    demoModeActive: Boolean,
     onBack: () -> Unit,
     onUpdateKingdomBranding: (name: String, bannerColor: String, emblem: String) -> Unit
 ) {
@@ -99,12 +186,26 @@ fun MyKingdomScreen(
     val myTerritories = remember(allTerritories, currentUserId) {
         allTerritories.filter { it.ownerId == currentUserId }
     }
+    val context = LocalContext.current
+    val localPrefs = remember(context) { LocalPreferences(context.applicationContext) }
+    val savedMapLoc by localPrefs.savedMapLocation.collectAsStateWithLifecycle(initialValue = null)
+
     var showCustomizeDialog by remember { mutableStateOf(false) }
-    var mapZoom by remember { mutableFloatStateOf(15.6f) }
+    var mapZoom by remember { mutableFloatStateOf(15.8f) }
     var mapPan by remember { mutableStateOf(Offset.Zero) }
+    val (deviceLoc, _) = rememberLiveDeviceLocation(enabled = true)
+
+    val useSavedPin = savedMapLoc != null && (deviceLoc.isEmulatorDefaultGps || deviceLoc.point == null)
+    val effectivePoint = if (useSavedPin) savedMapLoc?.toGeoPoint() else (deviceLoc.point ?: savedMapLoc?.toGeoPoint())
+    val effectivePlaceLabel = if (useSavedPin) {
+        savedMapLoc?.label ?: profile.city
+    } else {
+        deviceLoc.placeLabel ?: savedMapLoc?.label ?: profile.city
+    }
 
     val center = myTerritories.firstOrNull()?.let { GeoPointData(it.centerLat, it.centerLng) }
-        ?: DemoWorldProvider.DEFAULT_CENTER
+        ?: effectivePoint
+        ?: TerritoryCaptureEngine.DEFAULT_FALLBACK_CENTER
 
     LazyColumn(
         modifier = Modifier
@@ -124,8 +225,12 @@ fun MyKingdomScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onBackground)
                     }
                     Column {
-                        Text(profile.kingdomName, style = MaterialTheme.typography.headlineMedium, color = RoyalGold)
-                        Text("Lv.${profile.level} ${profile.rankTitle} • ${profile.city}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(profile.kingdomName, style = MaterialTheme.typography.headlineSmall, color = RoyalGold)
+                        Text(
+                            "Lv.${profile.level} ${profile.rankTitle} • ${effectivePlaceLabel.ifBlank { "My Realm" }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 IconButton(
@@ -137,12 +242,11 @@ fun MyKingdomScreen(
             }
         }
 
-        // Interactive Kingdom Map Card matching prototype #7
         item {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(270.dp)
+                    .height(250.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .border(1.5.dp, TerritoryPurple.copy(alpha = 0.7f), RoundedCornerShape(22.dp))
             ) {
@@ -157,8 +261,9 @@ fun MyKingdomScreen(
                     satelliteMode = true,
                     currentUserId = currentUserId,
                     territories = allTerritories,
-                    demoZones = if (demoModeActive) demoZones else emptyList(),
-                    tracking = LiveTrackingSnapshot()
+                    tracking = LiveTrackingSnapshot(),
+                    deviceLocation = effectivePoint,
+                    deviceAccuracyMeters = if (useSavedPin) 0f else deviceLoc.accuracyMeters
                 )
                 Column(
                     modifier = Modifier
@@ -168,38 +273,29 @@ fun MyKingdomScreen(
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    GoldenCrownEmblem(modifier = Modifier.size(30.dp))
+                    GoldenCrownEmblem(modifier = Modifier.size(28.dp))
                     Text("Your Kingdom", style = MaterialTheme.typography.labelMedium, color = Color.White)
                     Text(ProgressionRules.formatArea(profile.totalAreaSqM), style = MaterialTheme.typography.titleLarge, color = RoyalGold)
                 }
             }
         }
 
-        // Kingdom Stats Grid
         item {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                KingdomStatBox("Territories", "${profile.territoryCount}", TerritoryPurple, Modifier.weight(1f))
-                KingdomStatBox("Population", "%,d".format(profile.population), NeonCyan, Modifier.weight(1f))
+                KingdomStatBox("Zones", "${profile.territoryCount}", TerritoryPurple, Modifier.weight(1f))
                 KingdomStatBox("Strength", "%,d".format(profile.kingdomStrength), RoyalGold, Modifier.weight(1f))
-            }
-        }
-        item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                KingdomStatBox("Battles Won", "${profile.battlesWon}", EmeraldSuccess, Modifier.weight(1f))
-                KingdomStatBox("Battles Lost", "${profile.battlesLost}", DangerCrimson, Modifier.weight(1f))
-                KingdomStatBox("Win Rate", "${profile.winRatePercent}%", RoyalGold, Modifier.weight(1f))
+                KingdomStatBox("Win Rate", "${profile.winRatePercent}%", EmeraldSuccess, Modifier.weight(1f))
             }
         }
 
-        // Capture History
         item {
-            Text("Territory Capture History", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
+            Text("Captured Territories", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
         }
         if (myTerritories.isEmpty()) {
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        "No territories captured yet. Head to the Map tab and complete a closed walking loop to expand ${profile.kingdomName}!",
+                        "No territories captured yet. Open the Map tab and complete a walking loop to claim your first territory!",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -220,11 +316,7 @@ fun MyKingdomScreen(
                                 color = RoyalGold
                             )
                             Text(
-                                text = "%,d steps • %s%s".format(
-                                    t.stepsUsed,
-                                    ProgressionRules.formatDistance(t.distanceMeters),
-                                    if (t.simulated) " • Demo" else ""
-                                ),
+                                text = "%,d steps • %s".format(t.stepsUsed, ProgressionRules.formatDistance(t.distanceMeters)),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -251,12 +343,11 @@ fun MyKingdomScreen(
         var newColor by remember { mutableStateOf(profile.bannerColor) }
         var newEmblem by remember { mutableStateOf(profile.bannerEmblem) }
         val colors = listOf("purple" to TerritoryPurple, "gold" to RoyalGold, "blue" to TerritoryBlue, "red" to TerritoryRed, "green" to TerritoryGreen)
-        val emblems = listOf("crown", "shield", "sword", "castle")
 
         AlertDialog(
             onDismissRequest = { showCustomizeDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Customize Kingdom Banner", color = RoyalGold) },
+            title = { Text("Customize Kingdom", color = RoyalGold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(
@@ -277,23 +368,6 @@ fun MyKingdomScreen(
                                     .border(if (newColor == key) 3.dp else 1.dp, if (newColor == key) Color.White else Color.Transparent, CircleShape)
                                     .clickable { newColor = key }
                             )
-                        }
-                    }
-                    Text("Royal Emblem", style = MaterialTheme.typography.labelMedium, color = RoyalGold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        emblems.forEach { emb ->
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (newEmblem == emb) TerritoryPurple else Color.White.copy(alpha = 0.08f),
-                                modifier = Modifier.clickable { newEmblem = emb }
-                            ) {
-                                Text(
-                                    emb.replaceFirstChar { it.uppercase() },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                )
-                            }
                         }
                     }
                 }
@@ -326,14 +400,14 @@ private fun KingdomStatBox(label: String, value: String, valueColor: Color, modi
     }
 }
 
-// --- LEADERBOARD, FRIENDS & ALLIANCES SCREEN (Matches Prototype #10) ---
+// --- STREAMLINED LEADERBOARD, FRIENDS & ALLIANCES ---
 
 private enum class LeaderboardScope(val label: String) {
-    GLOBAL("Global"), COUNTRY("Country"), STATE("State"), CITY("City"), FRIENDS("Friends"), WEEKLY("Weekly"), MONTHLY("Monthly")
+    GLOBAL("Global"), COUNTRY("Country"), CITY("City"), FRIENDS("Friends")
 }
 
 private enum class LeaderboardMetric(val label: String) {
-    STEPS("Steps"), TERRITORY("Territory"), BATTLES("Battles"), LEVEL("Level"), XP("XP")
+    STEPS("Steps"), TERRITORY("Territory"), BATTLES("Wins")
 }
 
 @Composable
@@ -343,14 +417,13 @@ fun LeaderboardScreen(
     kingdoms: List<Kingdom>,
     friendships: List<Friendship>,
     alliances: List<Alliance>,
-    demoModeActive: Boolean,
     onSendFriendRequest: (Kingdom) -> Unit,
     onRespondFriendRequest: (String, Boolean) -> Unit,
-    onChallengeKingdom: (Kingdom, Boolean) -> Unit,
+    onChallengeKingdom: (Kingdom) -> Unit,
     onCreateAlliance: (String, String, String, String) -> Unit,
     onJoinAlliance: (Alliance) -> Unit
 ) {
-    var activeSection by remember { mutableIntStateOf(0) } // 0=Rankings, 1=Friends, 2=Alliances
+    var activeSection by remember { mutableIntStateOf(0) } // 0=Ranks, 1=Friends, 2=Alliances
     var selectedScope by remember { mutableStateOf(LeaderboardScope.GLOBAL) }
     var selectedMetric by remember { mutableStateOf(LeaderboardMetric.STEPS) }
     var searchQuery by remember { mutableStateOf("") }
@@ -363,31 +436,17 @@ fun LeaderboardScreen(
             .toSet()
     }
 
-    val combinedKingdoms = remember(kingdoms, demoModeActive) {
-        if (demoModeActive) {
-            val ids = kingdoms.map { it.ownerId }.toSet()
-            kingdoms + DemoWorldProvider.sampleDemoLeaderboardKingdoms().filter { it.ownerId !in ids }
-        } else kingdoms
-    }
-
-    val filteredRanked = remember(combinedKingdoms, selectedScope, selectedMetric, acceptedFriendIds, profile) {
+    val filteredRanked = remember(kingdoms, selectedScope, selectedMetric, acceptedFriendIds, profile) {
         val scoped = when (selectedScope) {
-            LeaderboardScope.GLOBAL, LeaderboardScope.WEEKLY, LeaderboardScope.MONTHLY -> combinedKingdoms
-            LeaderboardScope.COUNTRY -> combinedKingdoms.filter { it.country.equals(profile.country, ignoreCase = true) }
-            LeaderboardScope.STATE -> combinedKingdoms.filter { it.state.equals(profile.state, ignoreCase = true) }
-            LeaderboardScope.CITY -> combinedKingdoms.filter { it.city.equals(profile.city, ignoreCase = true) }
-            LeaderboardScope.FRIENDS -> combinedKingdoms.filter { it.ownerId == currentUserId || it.ownerId in acceptedFriendIds }
+            LeaderboardScope.GLOBAL -> kingdoms
+            LeaderboardScope.COUNTRY -> kingdoms.filter { profile.country.isBlank() || it.country.equals(profile.country, ignoreCase = true) }
+            LeaderboardScope.CITY -> kingdoms.filter { profile.city.isBlank() || it.city.equals(profile.city, ignoreCase = true) }
+            LeaderboardScope.FRIENDS -> kingdoms.filter { it.ownerId == currentUserId || it.ownerId in acceptedFriendIds }
         }
         when (selectedMetric) {
-            LeaderboardMetric.STEPS -> when (selectedScope) {
-                LeaderboardScope.WEEKLY -> scoped.sortedByDescending { it.weeklySteps }
-                LeaderboardScope.MONTHLY -> scoped.sortedByDescending { it.monthlySteps }
-                else -> scoped.sortedByDescending { it.totalSteps }
-            }
+            LeaderboardMetric.STEPS -> scoped.sortedByDescending { it.totalSteps }
             LeaderboardMetric.TERRITORY -> scoped.sortedByDescending { it.totalAreaSqM }
             LeaderboardMetric.BATTLES -> scoped.sortedByDescending { it.battlesWon }
-            LeaderboardMetric.LEVEL -> scoped.sortedByDescending { it.level }
-            LeaderboardMetric.XP -> scoped.sortedByDescending { it.xp }
         }
     }
 
@@ -395,36 +454,34 @@ fun LeaderboardScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Leaderboard & Alliances", style = MaterialTheme.typography.headlineLarge, color = RoyalGold)
-        }
-
-        // Top 3-Segment Pill Switcher (Rankings | Friends | Alliances)
-        item {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 listOf("Rankings", "Friends", "Alliances").forEachIndexed { idx, title ->
                     val active = activeSection == idx
-                    Box(
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (active) RoyalGold else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(if (active) TerritoryPurple else Color.Transparent)
                             .clickable { activeSection = idx }
-                            .padding(vertical = 10.dp)
-                            .testTag("leaderboard_section_$idx"),
-                        contentAlignment = Alignment.Center
+                            .testTag("leaderboard_section_$idx")
                     ) {
-                        Text(title, style = MaterialTheme.typography.labelLarge, color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
+                        Box(
+                            modifier = Modifier.padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = if (active) MidnightNavy else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             }
@@ -432,65 +489,50 @@ fun LeaderboardScreen(
 
         when (activeSection) {
             0 -> {
-                // Scope Chips
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(LeaderboardScope.entries) { scope ->
                             val selected = scope == selectedScope
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) RoyalGold else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) TerritoryPurple.copy(alpha = 0.85f) else Color.Transparent,
+                                border = BorderStroke(1.dp, if (selected) RoyalGold else Color.White.copy(alpha = 0.2f)),
                                 modifier = Modifier.clickable { selectedScope = scope }.testTag("scope_${scope.name.lowercase()}")
                             ) {
                                 Text(
                                     scope.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = if (selected) MidnightNavy else MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Metric Chips
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(LeaderboardMetric.entries) { metric ->
-                            val selected = metric == selectedMetric
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) TerritoryPurple.copy(alpha = 0.85f) else Color.Transparent,
-                                border = BorderStroke(1.dp, if (selected) RoyalGold else Color.White.copy(alpha = 0.2f)),
-                                modifier = Modifier.clickable { selectedMetric = metric }.testTag("metric_${metric.name.lowercase()}")
-                            ) {
-                                Text(
-                                    "By ${metric.label}",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = if (selected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
                         }
+                        items(LeaderboardMetric.entries) { metric ->
+                            val selected = metric == selectedMetric
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) NeonCyan.copy(alpha = 0.22f) else Color.Transparent,
+                                border = BorderStroke(1.dp, if (selected) NeonCyan else Color.White.copy(alpha = 0.16f)),
+                                modifier = Modifier.clickable { selectedMetric = metric }.testTag("metric_${metric.name.lowercase()}")
+                            ) {
+                                Text(
+                                    metric.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (selected) NeonCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
-                // Ranked List with Gold/Silver/Bronze Shield-Crowns matching prototype #10
                 itemsIndexed(filteredRanked, key = { _, k -> k.ownerId }) { index, k ->
                     val rank = index + 1
                     val isMe = k.ownerId == currentUserId
                     val metricText = when (selectedMetric) {
-                        LeaderboardMetric.STEPS -> "%,d Steps".format(
-                            when (selectedScope) {
-                                LeaderboardScope.WEEKLY -> k.weeklySteps
-                                LeaderboardScope.MONTHLY -> k.monthlySteps
-                                else -> k.totalSteps
-                            }
-                        )
+                        LeaderboardMetric.STEPS -> "%,d Steps".format(k.totalSteps)
                         LeaderboardMetric.TERRITORY -> ProgressionRules.formatArea(k.totalAreaSqM)
                         LeaderboardMetric.BATTLES -> "${k.battlesWon} Wins"
-                        LeaderboardMetric.LEVEL -> "Level ${k.level}"
-                        LeaderboardMetric.XP -> "%,d XP".format(k.xp)
                     }
                     val medalColor = when (rank) {
                         1 -> RoyalGold
@@ -510,20 +552,16 @@ fun LeaderboardScreen(
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(32.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(if (rank <= 3) medalColor.copy(alpha = 0.22f) else Color.Transparent)
                                     .border(1.dp, if (rank <= 3) medalColor else Color.Transparent, RoundedCornerShape(10.dp)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = "$rank",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = medalColor
-                                )
+                                Text("$rank", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = medalColor)
                             }
                             Spacer(Modifier.width(10.dp))
-                            AvatarBadge(k.avatarId, k.ownerDisplayName, size = 40.dp, borderColor = medalColor)
+                            AvatarBadge(k.avatarId, k.ownerDisplayName, size = 38.dp, borderColor = medalColor)
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -551,7 +589,6 @@ fun LeaderboardScreen(
             }
 
             1 -> {
-                // FRIENDS TAB
                 item {
                     OutlinedTextField(
                         value = searchQuery,
@@ -589,38 +626,49 @@ fun LeaderboardScreen(
                     }
                 }
 
-                item { Text("Discover & Challenge Sovereigns", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground) }
-                val searchResults = combinedKingdoms.filter { k ->
+                val searchResults = kingdoms.filter { k ->
                     k.ownerId != currentUserId && (
                         searchQuery.isBlank() ||
                             k.ownerDisplayName.contains(searchQuery, ignoreCase = true) ||
                             k.kingdomName.contains(searchQuery, ignoreCase = true)
                         )
                 }
-                items(searchResults, key = { it.ownerId }) { target ->
-                    val alreadyFriend = target.ownerId in acceptedFriendIds
-                    GlassCard(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                AvatarBadge(target.avatarId, target.ownerDisplayName, size = 40.dp)
-                                Spacer(Modifier.width(10.dp))
-                                Column {
-                                    Text(target.ownerDisplayName, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-                                    Text("${target.kingdomName} • ${ProgressionRules.formatArea(target.totalAreaSqM)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                if (!alreadyFriend && !target.ownerId.startsWith("demo_")) {
-                                    IconButton(onClick = { onSendFriendRequest(target) }) {
-                                        Icon(Icons.Filled.PersonAdd, contentDescription = "Add Friend", tint = NeonCyan)
+                if (searchResults.isEmpty()) {
+                    item {
+                        GlassCard(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                "No other players found yet. Invite friends to join Step Kingdom!",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    items(searchResults, key = { it.ownerId }) { target ->
+                        val alreadyFriend = target.ownerId in acceptedFriendIds
+                        GlassCard(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    AvatarBadge(target.avatarId, target.ownerDisplayName, size = 38.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(target.ownerDisplayName, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                                        Text("${target.kingdomName} • ${ProgressionRules.formatArea(target.totalAreaSqM)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
-                                IconButton(onClick = { onChallengeKingdom(target, target.ownerId.startsWith("demo_") || demoModeActive) }) {
-                                    Icon(Icons.Filled.Shield, contentDescription = "Challenge", tint = DangerCrimson)
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    if (!alreadyFriend) {
+                                        IconButton(onClick = { onSendFriendRequest(target) }) {
+                                            Icon(Icons.Filled.PersonAdd, contentDescription = "Add Friend", tint = NeonCyan)
+                                        }
+                                    }
+                                    IconButton(onClick = { onChallengeKingdom(target) }) {
+                                        Icon(Icons.Filled.Shield, contentDescription = "Challenge", tint = DangerCrimson)
+                                    }
                                 }
                             }
                         }
@@ -629,10 +677,9 @@ fun LeaderboardScreen(
             }
 
             else -> {
-                // ALLIANCES TAB
                 item {
                     RoyalGoldButton(
-                        text = "Found New Alliance",
+                        text = "Create Alliance",
                         onClick = { showCreateAllianceDialog = true },
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "create_alliance_btn"
@@ -642,11 +689,11 @@ fun LeaderboardScreen(
                     item {
                         GlassCard(modifier = Modifier.fillMaxWidth()) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                                Icon(Icons.Filled.Groups, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(40.dp))
+                                Icon(Icons.Filled.Groups, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(36.dp))
                                 Spacer(Modifier.height(6.dp))
                                 Text("No Alliances Yet", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                                 Text(
-                                    "Found the first royal alliance to unite kingdoms and compete on alliance rankings.",
+                                    "Create the first alliance to team up with friends.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -665,13 +712,10 @@ fun LeaderboardScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("[${alliance.tag}] ${alliance.name}", style = MaterialTheme.typography.titleMedium, color = RoyalGold)
                                     Text(
-                                        "${alliance.memberCount} Members • ${ProgressionRules.formatArea(alliance.totalAreaSqM)} • %,d Steps".format(alliance.totalSteps),
+                                        "${alliance.memberCount} Members • ${ProgressionRules.formatArea(alliance.totalAreaSqM)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (alliance.description.isNotBlank()) {
-                                        Text(alliance.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                                    }
                                 }
                                 if (!isMember) {
                                     Button(
@@ -700,12 +744,12 @@ fun LeaderboardScreen(
         AlertDialog(
             onDismissRequest = { showCreateAllianceDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Found Royal Alliance", color = RoyalGold) },
+            title = { Text("Create Alliance", color = RoyalGold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Alliance Name") }, singleLine = true)
                     OutlinedTextField(value = tag, onValueChange = { tag = it.take(6) }, label = { Text("Tag (2-6 chars)") }, singleLine = true)
-                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Motto / Description") }, maxLines = 2)
+                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Description") }, maxLines = 2)
                 }
             },
             confirmButton = {

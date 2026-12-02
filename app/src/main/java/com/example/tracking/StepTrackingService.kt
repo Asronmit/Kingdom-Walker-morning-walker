@@ -212,9 +212,14 @@ class StepTrackingService : Service(), SensorEventListener {
     }
 
     private fun processRealLocation(location: Location) {
-        // GPS accuracy filtering
+        // GPS accuracy filtering (still seed initial map center if no location recorded yet)
         if (location.hasAccuracy() && location.accuracy > rules.maxGpsAccuracyMeters) {
-            TrackingSessionBus.update { it.copy(gpsAccuracyMeters = location.accuracy) }
+            TrackingSessionBus.update { snap ->
+                snap.copy(
+                    gpsAccuracyMeters = location.accuracy,
+                    currentLocation = snap.currentLocation ?: GeoPointData(location.latitude, location.longitude)
+                )
+            }
             return
         }
 

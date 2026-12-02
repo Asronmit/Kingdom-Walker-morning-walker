@@ -1,0 +1,19 @@
+{
+  "name": "kingdom-walker-functions",
+  "version": "1.0.0",
+  "description": "Trusted Firebase Cloud Functions backend for Kingdom Walker (kingdom-walker-dc2e9)",
+  "main": "index.js",
+  "engines": {
+    "node": "20"
+  },
+  "scripts": {
+    "lint": "node --check index.js && node --check src/constants.js && node --check src/geo.js && node --check src/rewards.js && node --check src/gameplay.js && node --check src/subscriptions.js",
+    "serve": "firebase emulators:start --only functions,firestore",
+    "deploy": "firebase deploy --only functions"
+  },
+  "dependencies": {
+    "firebase-admin": "^13.0.0",
+    "firebase-functions": "^6.1.0",
+    "googleapis": "^144.0.0"
+  }
+}

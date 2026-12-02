@@ -37,7 +37,10 @@ data class UserProfile(
     val bannerEmblem: String = "crown",
     val level: Long = 1L,
     val xp: Long = 0L,
-    val coins: Long = 100L,
+    val coins: Long = 50L,
+    val cashBalance: Double = 0.0,
+    val totalCashEarned: Double = 0.0,
+    val claimedMilestoneKeys: List<String> = emptyList(),
     val shields: Long = 1L,
     val totalSteps: Long = 0L,
     val todaySteps: Long = 0L,
@@ -55,11 +58,18 @@ data class UserProfile(
     val safetyWarningsEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
     val darkModeEnabled: Boolean = true,
-    val demoModeEnabled: Boolean = false,
     val allianceId: String? = null,
-    val country: String = "United States",
-    val state: String = "California",
-    val city: String = "San Francisco",
+    val country: String = "",
+    val state: String = "",
+    val city: String = "",
+    val platform: String = "android",
+    val subscriptionActive: Boolean = false,
+    val subscriptionTier: String = "FREE",
+    val subscriptionPlan: String = "",
+    val subscriptionExpiresAtMillis: Long = 0L,
+    val adsWatchedToday: Long = 0L,
+    val lastAdWatchEpochDay: Long = 0L,
+    val lastAdWatchAtMillis: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -73,6 +83,105 @@ data class UserProfile(
         }
     val population: Long get() = ((totalAreaSqM / 12.0) + (level * 120L) + (territoryCount * 250L)).toLong()
     val kingdomStrength: Long get() = (level * 150L) + (battlesWon * 300L) + (territoryCount * 220L) + (totalSteps / 100L)
+}
+
+@Keep
+@IgnoreExtraProperties
+data class RewardClaim(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val rewardKey: String = "",
+    val title: String = "",
+    val category: String = "STEP_MILESTONE",
+    val coinsEarned: Long = 0L,
+    val cashEarned: Double = 0.0,
+    val platform: String = "android",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class PayoutRequest(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val userName: String = "",
+    val userEmail: String? = null,
+    val payoutMethod: String = "UPI",
+    val payoutDestination: String = "",
+    val coinsRedeemed: Long = 100_000L,
+    val cashAmount: Double = 100.0,
+    val currency: String = "INR",
+    val status: String = "PENDING",
+    val platform: String = "android",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class RewardsFeatureConfig(
+    val realMoneyWithdrawalsEnabled: Boolean = false,
+    val minWithdrawalCoins: Long = 100_000L,
+    val coinsPerInr: Long = 1_000L,
+    val dailyAdCap: Long = 10L,
+    val coinsPerRewardedAd: Long = 15L,
+    val noticeMessage: String = "Real-money conversions and withdrawals are disabled until the secure backend is deployed and verified."
+)
+
+data class StepMilestone(
+    val id: String,
+    val title: String,
+    val targetSteps: Long,
+    val coinsReward: Long
+)
+
+object RewardRules {
+    // Sustainable developer-friendly economy:
+    // 1,000 Step Coins = ₹1.00; users can ONLY withdraw starting at 100,000 Coins (₹100.00).
+    const val COINS_PER_INR: Long = 1_000L
+    const val MIN_WITHDRAWAL_COINS: Long = 100_000L
+    const val MIN_COINS_TO_CONVERT: Long = 100_000L
+    const val MIN_PAYOUT_INR: Double = 100.0
+
+    // Watch & Earn Rewarded Ads cap (Free users only)
+    const val MAX_DAILY_REWARDED_ADS: Int = 10
+    const val COINS_PER_REWARDED_AD: Long = 15L
+
+    // Sustainable Daily Check-In Coins (Days 1..7) — aligned with functions/src/constants.js
+    fun dailyCheckInCoins(dayNumber: Int): Long = when (dayNumber.coerceIn(1, 7)) {
+        1 -> 15L
+        2 -> 20L
+        3 -> 25L
+        4 -> 30L
+        5 -> 40L
+        6 -> 50L
+        else -> 100L
+    }
+
+    fun coinsToInr(coins: Long): Double = coins.toDouble() / COINS_PER_INR.toDouble()
+
+    fun inrToCoins(amountInr: Double): Long = (amountInr * COINS_PER_INR.toDouble()).toLong()
+
+    fun formatInr(amount: Double): String = String.format(java.util.Locale.US, "₹%.2f", amount)
+
+    fun dailyMilestoneKey(epochDay: Long, milestoneId: String): String = "milestone_${epochDay}_$milestoneId"
+
+    fun effectiveAdsWatchedToday(profile: UserProfile, todayEpochDay: Long): Int {
+        return if (profile.lastAdWatchEpochDay == todayEpochDay) {
+            profile.adsWatchedToday.toInt().coerceIn(0, MAX_DAILY_REWARDED_ADS)
+        } else {
+            0
+        }
+    }
+
+    // Challenging daily step milestones with sustainable coin rewards
+    fun dailyStepMilestones(): List<StepMilestone> = listOf(
+        StepMilestone("steps_5000", "Bronze Stride", 5_000L, 20L),
+        StepMilestone("steps_10000", "Silver March", 10_000L, 45L),
+        StepMilestone("steps_15000", "Gold Conqueror", 15_000L, 80L),
+        StepMilestone("steps_25000", "Royal Marathon", 25_000L, 150L)
+    )
 }
 
 @Keep
@@ -96,9 +205,9 @@ data class Kingdom(
     val battlesLost: Long = 0L,
     val population: Long = 0L,
     val strength: Long = 150L,
-    val country: String = "United States",
-    val state: String = "California",
-    val city: String = "San Francisco",
+    val country: String = "",
+    val state: String = "",
+    val city: String = "",
     val allianceId: String? = null,
     val publicVisible: Boolean = true,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -323,19 +432,4 @@ object ProgressionRules {
         val secs = seconds % 60
         return String.format(java.util.Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
     }
-}
-
-data class DemoZone(
-    val id: String,
-    val name: String,
-    val ownerName: String,
-    val level: Int,
-    val type: ZoneColorType,
-    val areaSqM: Double,
-    val center: GeoPointData,
-    val polygon: List<GeoPointData>
-)
-
-enum class ZoneColorType {
-    OWN, RIVAL, ALLIED, AVAILABLE, BONUS_GOLD
 }

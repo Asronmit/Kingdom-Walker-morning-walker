@@ -66,9 +66,7 @@ object MapTileCache {
 
     fun init(context: Context) {
         if (cacheDir == null) {
-            val dir = File(context.applicationContext.cacheDir, "step_kingdom_map_tiles")
-            if (!dir.exists()) dir.mkdirs()
-            cacheDir = dir
+            cacheDir = File(context.applicationContext.cacheDir, "step_kingdom_map_tiles")
         }
     }
 
@@ -82,7 +80,7 @@ object MapTileCache {
         x: Int,
         y: Int
     ): ImageBitmap? {
-        init(context)
+        if (cacheDir == null) init(context)
         val maxIndex = (1 shl z) - 1
         if (y < 0 || y > maxIndex) return null
         val wrappedX = WebMercator.wrapTileX(x, z)
@@ -143,7 +141,8 @@ object MapTileCache {
         y: Int,
         key: String
     ): ImageBitmap? {
-        val diskFile = cacheDir?.let { File(it, "$key.tile") }
+        val dir = cacheDir?.also { if (!it.exists()) it.mkdirs() }
+        val diskFile = dir?.let { File(it, "$key.tile") }
         if (diskFile != null && diskFile.exists() && diskFile.length() > 100L) {
             val decoded = BitmapFactory.decodeFile(diskFile.absolutePath)
             if (decoded != null) {
@@ -190,7 +189,7 @@ object MapTileCache {
                 connectTimeout = 6_000
                 readTimeout = 8_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "StepKingdomAndroid/1.0 (https://stepkingdom.app)")
+                setRequestProperty("User-Agent", "KingdomWalkerAndroid/1.0 (com.aistudio.stepkingdom.rkvmqz)")
                 setRequestProperty("Accept", "image/png,image/jpeg,image/webp,*/*")
             }
             if (conn.responseCode == HttpURLConnection.HTTP_OK) {
