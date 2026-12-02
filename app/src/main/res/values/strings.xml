@@ -1,0 +1,16 @@
+<resources>
+    <string name="app_name">Step Kingdom</string>
+    <string name="app_tagline">Walk • Capture • Conquer • Rule</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_map">Map</string>
+    <string name="nav_battle">Battle</string>
+    <string name="nav_leaderboard">Ranks</string>
+    <string name="nav_profile">Profile</string>
+    <string name="start_capture">Start Capture</string>
+    <string name="sign_in_google">Continue with Google</string>
+    <string name="demo_mode_label">DEMO MODE — SIMULATED</string>
+    <string name="notification_channel_tracking">Step Tracking Service</string>
+    <string name="notification_channel_tracking_desc">Active GPS walk and territory capture progress</string>
+    <string name="safety_warning_title">Walk Safely, Sovereign</string>
+    <string name="safety_warning_body">Stay aware of traffic and surroundings. Never trespass onto private property or hazardous areas to close a territory loop.</string>
+</resources>

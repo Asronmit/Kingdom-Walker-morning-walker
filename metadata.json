@@ -1,0 +1,6 @@
+{
+  "name": "Step Kingdom",
+  "description": "GPS-based multiplayer fitness game where you walk in the real world to capture territories, build medieval kingdoms, and battle rival players.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

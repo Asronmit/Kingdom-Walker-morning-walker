@@ -1,0 +1,291 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile, settings, and fitness statistics for a Step Kingdom player.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "kingdomName": { "type": "string" },
+        "email": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "avatarId": { "type": "string" },
+        "bannerColor": { "type": "string" },
+        "bannerEmblem": { "type": "string" },
+        "level": { "type": "integer" },
+        "xp": { "type": "integer" },
+        "coins": { "type": "integer" },
+        "shields": { "type": "integer" },
+        "totalSteps": { "type": "integer" },
+        "todaySteps": { "type": "integer" },
+        "todayDistanceMeters": { "type": "number" },
+        "todayCalories": { "type": "integer" },
+        "todayDurationSec": { "type": "integer" },
+        "totalAreaSqM": { "type": "number" },
+        "territoryCount": { "type": "integer" },
+        "battlesWon": { "type": "integer" },
+        "battlesLost": { "type": "integer" },
+        "streakDays": { "type": "integer" },
+        "lastDailyRewardDay": { "type": "integer" },
+        "lastDailyRewardEpochDay": { "type": "integer" },
+        "hideHomeZone": { "type": "boolean" },
+        "safetyWarningsEnabled": { "type": "boolean" },
+        "notificationsEnabled": { "type": "boolean" },
+        "darkModeEnabled": { "type": "boolean" },
+        "demoModeEnabled": { "type": "boolean" },
+        "allianceId": { "type": "string" },
+        "country": { "type": "string" },
+        "state": { "type": "string" },
+        "city": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "fullName", "kingdomName", "level", "xp", "createdAt", "updatedAt"]
+    },
+    "WalkingSession": {
+      "title": "WalkingSession",
+      "description": "Recorded walking session with verified steps, speed metrics, and GPS route coordinates.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "steps": { "type": "integer" },
+        "distanceMeters": { "type": "number" },
+        "durationSeconds": { "type": "integer" },
+        "calories": { "type": "integer" },
+        "avgSpeedMps": { "type": "number" },
+        "maxSpeedMps": { "type": "number" },
+        "capturedAreaSqM": { "type": "number" },
+        "loopClosed": { "type": "boolean" },
+        "antiCheatStatus": { "type": "string", "enum": ["VERIFIED", "FLAGGED", "DEMO"] },
+        "simulated": { "type": "boolean" },
+        "routePoints": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp written via FieldValue.serverTimestamp()" }
+      },
+      "required": ["userId", "steps", "distanceMeters", "durationSeconds", "antiCheatStatus", "createdAt", "updatedAt"]
+    },
+    "DailyChallenge": {
+      "title": "DailyChallenge",
+      "description": "User daily or weekly fitness challenge mission.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "targetValue": { "type": "integer" },
+        "currentValue": { "type": "integer" },
+        "rewardXp": { "type": "integer" },
+        "rewardCoins": { "type": "integer" },
+        "claimed": { "type": "boolean" },
+        "periodType": { "type": "string", "enum": ["DAILY", "WEEKLY"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "targetValue", "currentValue", "claimed", "periodType", "createdAt", "updatedAt"]
+    },
+    "UserAchievement": {
+      "title": "UserAchievement",
+      "description": "Achievement badge unlock state and progress.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "badgeKey": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "unlocked": { "type": "boolean" },
+        "progress": { "type": "integer" },
+        "target": { "type": "integer" },
+        "rewardXp": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "badgeKey", "title", "unlocked", "progress", "target", "createdAt", "updatedAt"]
+    },
+    "GameNotification": {
+      "title": "GameNotification",
+      "description": "In-app alert for territory battles, captures, friend requests, and level-ups.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "type": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "type", "title", "message", "read", "createdAt", "updatedAt"]
+    },
+    "Kingdom": {
+      "title": "Kingdom",
+      "description": "Public kingdom summary for leaderboards and map rivalries (contains no PII).",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "ownerDisplayName": { "type": "string" },
+        "kingdomName": { "type": "string" },
+        "avatarId": { "type": "string" },
+        "bannerColor": { "type": "string" },
+        "bannerEmblem": { "type": "string" },
+        "level": { "type": "integer" },
+        "xp": { "type": "integer" },
+        "totalSteps": { "type": "integer" },
+        "weeklySteps": { "type": "integer" },
+        "monthlySteps": { "type": "integer" },
+        "totalAreaSqM": { "type": "number" },
+        "territoryCount": { "type": "integer" },
+        "battlesWon": { "type": "integer" },
+        "battlesLost": { "type": "integer" },
+        "population": { "type": "integer" },
+        "strength": { "type": "integer" },
+        "country": { "type": "string" },
+        "state": { "type": "string" },
+        "city": { "type": "string" },
+        "allianceId": { "type": "string" },
+        "publicVisible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "ownerDisplayName", "kingdomName", "level", "xp", "publicVisible", "createdAt", "updatedAt"]
+    },
+    "Territory": {
+      "title": "Territory",
+      "description": "Captured geographical polygon territory on the game map.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "kingdomId": { "type": "string" },
+        "kingdomName": { "type": "string" },
+        "ownerLevel": { "type": "integer" },
+        "areaSqM": { "type": "number" },
+        "stepsUsed": { "type": "integer" },
+        "distanceMeters": { "type": "number" },
+        "centerLat": { "type": "number" },
+        "centerLng": { "type": "number" },
+        "polygonPoints": { "type": "array" },
+        "walkingSessionId": { "type": "string" },
+        "status": { "type": "string", "enum": ["CLAIMED", "CONTESTED"] },
+        "lastBattleId": { "type": "string" },
+        "simulated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "kingdomId", "kingdomName", "areaSqM", "polygonPoints", "status", "createdAt", "updatedAt"]
+    },
+    "Battle": {
+      "title": "Battle",
+      "description": "24-hour multiplayer step battle over a contested territory.",
+      "type": "object",
+      "properties": {
+        "attackerId": { "type": "string" },
+        "attackerName": { "type": "string" },
+        "attackerKingdomName": { "type": "string" },
+        "attackerAvatarId": { "type": "string" },
+        "attackerLevel": { "type": "integer" },
+        "defenderId": { "type": "string" },
+        "defenderName": { "type": "string" },
+        "defenderKingdomName": { "type": "string" },
+        "defenderAvatarId": { "type": "string" },
+        "defenderLevel": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "territoryId": { "type": "string" },
+        "contestedAreaSqM": { "type": "number" },
+        "attackerSteps": { "type": "integer" },
+        "defenderSteps": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "ACTIVE", "COMPLETED", "DECLINED"] },
+        "winnerId": { "type": "string" },
+        "winnerKingdomName": { "type": "string" },
+        "durationHours": { "type": "integer" },
+        "startsAtMillis": { "type": "integer" },
+        "endsAtMillis": { "type": "integer" },
+        "simulated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["attackerId", "defenderId", "memberUids", "territoryId", "contestedAreaSqM", "status", "createdAt", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Friend request or established friendship between two players.",
+      "type": "object",
+      "properties": {
+        "requesterId": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "requesterKingdomName": { "type": "string" },
+        "recipientId": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "recipientKingdomName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED", "DECLINED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requesterId", "recipientId", "memberUids", "status", "createdAt", "updatedAt"]
+    },
+    "Alliance": {
+      "title": "Alliance",
+      "description": "Multiplayer guild alliance uniting multiple kingdoms.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "tag": { "type": "string" },
+        "emblem": { "type": "string" },
+        "description": { "type": "string" },
+        "leaderId": { "type": "string" },
+        "leaderName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "memberCount": { "type": "integer" },
+        "totalAreaSqM": { "type": "number" },
+        "totalSteps": { "type": "integer" },
+        "publicVisible": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "tag", "leaderId", "memberUids", "publicVisible", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and settings isolated to the authenticated owner."
+    },
+    "/users/{userId}/walkingSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/WalkingSession" },
+      "description": "Owner-scoped walking history and GPS session records."
+    },
+    "/users/{userId}/challenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/DailyChallenge" },
+      "description": "Owner-scoped daily and weekly challenges."
+    },
+    "/users/{userId}/achievements/{achievementId}": {
+      "schema": { "$ref": "#/entities/UserAchievement" },
+      "description": "Owner-scoped achievement badges."
+    },
+    "/users/{userId}/notifications/{notificationId}": {
+      "schema": { "$ref": "#/entities/GameNotification" },
+      "description": "Owner-scoped in-app notifications."
+    },
+    "/kingdoms/{kingdomId}": {
+      "schema": { "$ref": "#/entities/Kingdom" },
+      "description": "Public kingdom summaries for leaderboards and rivals."
+    },
+    "/territories/{territoryId}": {
+      "schema": { "$ref": "#/entities/Territory" },
+      "description": "Captured territory polygons visible on the shared game map."
+    },
+    "/battles/{battleId}": {
+      "schema": { "$ref": "#/entities/Battle" },
+      "description": "Participant-scoped 24-hour territory battles."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Participant-scoped friend requests and connections."
+    },
+    "/alliances/{allianceId}": {
+      "schema": { "$ref": "#/entities/Alliance" },
+      "description": "Public alliances directory and member groups."
+    }
+  }
+}
