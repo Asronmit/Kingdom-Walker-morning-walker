@@ -195,12 +195,12 @@ fun MyKingdomScreen(
     var mapPan by remember { mutableStateOf(Offset.Zero) }
     val (deviceLoc, _) = rememberLiveDeviceLocation(enabled = true)
 
-    val useSavedPin = savedMapLoc != null && (deviceLoc.isEmulatorDefaultGps || deviceLoc.point == null)
+    val useSavedPin = savedMapLoc != null
     val effectivePoint = if (useSavedPin) savedMapLoc?.toGeoPoint() else (deviceLoc.point ?: savedMapLoc?.toGeoPoint())
     val effectivePlaceLabel = if (useSavedPin) {
         savedMapLoc?.label ?: profile.city
     } else {
-        deviceLoc.placeLabel ?: savedMapLoc?.label ?: profile.city
+        deviceLoc.placeLabel ?: savedMapLoc?.label ?: profile.city.ifBlank { "India" }
     }
 
     val center = myTerritories.firstOrNull()?.let { GeoPointData(it.centerLat, it.centerLng) }

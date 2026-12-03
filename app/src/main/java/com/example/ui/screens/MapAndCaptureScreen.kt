@@ -249,30 +249,41 @@ fun MapAndCaptureScreen(
         panOffset = if (followLiveLocation) Offset.Zero else Offset(panOffset.x * factor, panOffset.y * factor)
     }
 
+    var sessionPinnedPlace by remember { mutableStateOf<PlaceSearchResult?>(null) }
+
     LaunchedEffect(tracking.mode) {
         if (tracking.mode == TrackingMode.ACTIVE) {
+            sessionPinnedPlace = null
             followLiveLocation = true
             panOffset = Offset.Zero
         }
     }
 
-    // Real hardware GPS always takes priority on real phones; saved search pin overrides emulator default Mountain View GPS
-    val usingPinnedLocation = savedMapLocation != null &&
-        (deviceLocationState.isEmulatorDefaultGps || deviceLocationState.point == null)
+    // Automatically center the map whenever the device's live location is detected
+    LaunchedEffect(deviceLocationState.point) {
+        if (deviceLocationState.point != null && sessionPinnedPlace == null && followLiveLocation) {
+            panOffset = Offset.Zero
+        }
+    }
+
+    // Live device location always takes priority automatically unless the user explicitly picked a
+    // searched place during the current session (or if the device has no GPS/network fix yet).
+    val usingPinnedLocation = sessionPinnedPlace != null ||
+        (deviceLocationState.point == null && savedMapLocation != null)
 
     val activeLivePoint = when {
         tracking.currentLocation != null -> tracking.currentLocation
-        usingPinnedLocation -> savedMapLocation?.toGeoPoint()
+        sessionPinnedPlace != null -> GeoPointData(sessionPinnedPlace!!.lat, sessionPinnedPlace!!.lng)
         deviceLocationState.point != null -> deviceLocationState.point
         savedMapLocation != null -> savedMapLocation?.toGeoPoint()
         else -> null
     }
 
     val activePlaceLabel = when {
-        usingPinnedLocation -> savedMapLocation?.label
+        sessionPinnedPlace != null -> sessionPinnedPlace?.shortLabel
         !deviceLocationState.placeLabel.isNullOrBlank() -> deviceLocationState.placeLabel
         savedMapLocation != null -> savedMapLocation?.label
-        else -> null
+        else -> "New Delhi, India"
     }
 
     val activeAccuracy = if (tracking.mode != TrackingMode.IDLE && tracking.gpsAccuracyMeters > 0f) {
@@ -575,9 +586,13 @@ fun MapAndCaptureScreen(
             MapControlButton(
                 icon = Icons.Filled.MyLocation,
                 contentDesc = "Recenter on Live GPS Location",
-                tint = if (followLiveLocation) EmeraldSuccess else NeonCyan,
+                tint = if (followLiveLocation && !usingPinnedLocation) EmeraldSuccess else NeonCyan,
                 testTag = "map_recenter_btn"
             ) {
+                sessionPinnedPlace = null
+                scope.launch {
+                    localPrefs.clearSavedMapLocation()
+                }
                 followLiveLocation = true
                 panOffset = Offset.Zero
                 zoomLevel = 16.2f
@@ -793,8 +808,9 @@ fun MapAndCaptureScreen(
         SearchLocationDialog(
             currentPlaceLabel = activePlaceLabel,
             isEmulatorDefaultGps = deviceLocationState.isEmulatorDefaultGps,
-            hasPinnedLocation = savedMapLocation != null,
+            hasPinnedLocation = usingPinnedLocation,
             onSelectPlace = { place ->
+                sessionPinnedPlace = place
                 scope.launch {
                     localPrefs.saveMapLocation(place.lat, place.lng, place.shortLabel)
                 }
@@ -804,6 +820,7 @@ fun MapAndCaptureScreen(
                 showSearchLocationDialog = false
             },
             onUseLiveHardwareGps = {
+                sessionPinnedPlace = null
                 scope.launch {
                     localPrefs.clearSavedMapLocation()
                 }

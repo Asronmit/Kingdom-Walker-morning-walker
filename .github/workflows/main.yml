@@ -3,6 +3,11 @@ name: Build Kingdom Walker APK
 
 on:
   workflow_dispatch:
+    inputs:
+      admob_mode:
+        description: 'AdMob Mode: "production" (real AdMob units) or "test" (Google test units)'
+        required: false
+        default: 'production'
   push:
     branches:
       - main
@@ -20,30 +25,42 @@ jobs:
       ANDROID_PACKAGE_NAME: com.aistudio.stepkingdom.rkvmqz
       GRADLE_VERSION: '9.3.1'
       ANDROID_BUILD_TOOLS: '36.0.0'
+      ADMOB_MODE: ${{ github.event.inputs.admob_mode || 'production' }}
 
     steps:
 
+      # ==========================================
       # 1. Checkout Repository
+      # ==========================================
       - name: Checkout Repository
         uses: actions/checkout@v5
 
+      # ==========================================
       # 2. Setup Java 17
+      # ==========================================
       - name: Setup Java 17
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
+      # ==========================================
       # 3. Verify Android SDK
+      # ==========================================
       - name: Verify Android SDK
         shell: bash
         run: |
           set -euo pipefail
 
+          echo "Java version:"
+          java -version
+
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
 
+          echo "Android SDK: $SDK_ROOT"
+
           if [ ! -d "$SDK_ROOT" ]; then
-            echo "::error::Android SDK not found"
+            echo "::error::Android SDK directory not found"
             exit 1
           fi
 
@@ -65,23 +82,19 @@ jobs:
 
           echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
 
-          java -version
           "$SDKMANAGER" --version
 
+      # ==========================================
       # 4. Accept Android SDK Licenses
+      # ==========================================
       - name: Accept Android SDK Licenses
         shell: bash
         run: |
-          set +e
           set +o pipefail
-
           yes | "$SDKMANAGER" \
-            --sdk_root="$ANDROID_HOME" \
-            --licenses
+            --sdk_root="$ANDROID_HOME" --licenses
 
           RESULT=${PIPESTATUS[1]}
-
-          set -e
           set -o pipefail
 
           if [ "$RESULT" -ne 0 ]; then
@@ -89,7 +102,10 @@ jobs:
             exit "$RESULT"
           fi
 
-      # 5. Install Android SDK Packages
+      # ==========================================
+      # 5. Install Required Android SDK Packages
+      # No deprecated tools package
+      # ==========================================
       - name: Install Android SDK Packages
         shell: bash
         run: |
@@ -105,42 +121,60 @@ jobs:
 
           echo "Android SDK installation completed"
 
+          ls -la "$ANDROID_HOME/platforms"
+          ls -la "$ANDROID_HOME/build-tools"
+
+      # ==========================================
       # 6. Configure Android SDK Path
+      # ==========================================
       - name: Configure Android SDK Path
-        shell: bash
         run: |
           printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          cat local.properties
 
+      # ==========================================
       # 7. Setup Gradle
+      # ==========================================
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
 
+      # ==========================================
       # 8. Restore Permanent Signing Keystore
+      # ==========================================
       - name: Restore Permanent Signing Keystore
         env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          FALLBACK_KEYSTORE: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
 
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            KEYSTORE_BASE64="$FALLBACK_KEYSTORE"
-          fi
-
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::Permanent signing keystore secret is missing."
-            echo "Add ANDROID_KEYSTORE_BASE64 under Repository Secrets."
-            exit 1
-          fi
-
           mkdir -p "$HOME/.android"
 
-          printf '%s' "$KEYSTORE_BASE64" \
-            | base64 --decode \
-            > "$HOME/.android/debug.keystore"
+          KEYSTORE_B64="${ANDROID_KEYSTORE_BASE64:-${DEBUG_KEYSTORE_BASE64:-}}"
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' \
+              | base64 --decode > "$HOME/.android/debug.keystore"
+            echo "Permanent keystore restored from GitHub Secret"
+          elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+            tr -d '[:space:]' < "$GITHUB_WORKSPACE/debug.keystore.base64" \
+              | base64 --decode > "$HOME/.android/debug.keystore"
+            echo "Permanent keystore restored from repository debug.keystore.base64"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 and DEBUG_KEYSTORE_BASE64 secrets are not set; generating a debug keystore."
+            keytool -genkeypair \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
           cp "$HOME/.android/debug.keystore" \
             "$GITHUB_WORKSPACE/debug.keystore"
@@ -148,33 +182,24 @@ jobs:
           chmod 600 "$HOME/.android/debug.keystore"
           chmod 600 "$GITHUB_WORKSPACE/debug.keystore"
 
-          if [ ! -s "$GITHUB_WORKSPACE/debug.keystore" ]; then
-            echo "::error::Decoded keystore is empty"
-            exit 1
-          fi
+          echo "Signing keystore configured successfully"
 
-          keytool -list \
-            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
-            -alias androiddebugkey \
-            -storepass android
-
-          echo "Permanent keystore restored successfully"
-
+      # ==========================================
       # 9. Display SHA-1 and SHA-256
+      # ==========================================
       - name: Display SHA-1 and SHA-256 Fingerprints
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p build-logs
-
           keytool -list -v \
             -keystore "$GITHUB_WORKSPACE/debug.keystore" \
             -alias androiddebugkey \
-            -storepass android \
-            | tee build-logs/keystore-fingerprints.txt
+            -storepass android
 
+      # ==========================================
       # 10. Configure Firebase
+      # ==========================================
       - name: Configure Firebase
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
@@ -187,15 +212,16 @@ jobs:
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON" \
               > app/google-services.json
-
           elif [ ! -f app/google-services.json ]; then
             echo "::error::google-services.json is missing"
             exit 1
           fi
 
-          echo "Firebase configuration available"
+          echo "Firebase configuration file is available"
 
+      # ==========================================
       # 11. Validate Firebase Configuration
+      # ==========================================
       - name: Validate Firebase Configuration
         shell: bash
         run: |
@@ -220,15 +246,15 @@ jobs:
           clients = data.get("client", [])
 
           matching = [
-              client for client in clients
-              if client.get("client_info", {})
+              c for c in clients
+              if c.get("client_info", {})
                   .get("android_client_info", {})
                   .get("package_name") == expected_package
           ]
 
           if not matching:
               raise SystemExit(
-                  f"Android package mismatch. "
+                  f"Firebase package mismatch. "
                   f"Expected: {expected_package}"
               )
 
@@ -242,38 +268,45 @@ jobs:
           if not web_clients:
               raise SystemExit(
                   "Web OAuth client missing. "
-                  "Enable Google Authentication and "
+                  "Enable Google Sign-In in Firebase and "
                   "download updated google-services.json."
               )
 
           print("Firebase project verified")
           print("Android package verified")
-          print("Google OAuth client verified")
+          print("Web OAuth client verified")
           PY
 
+      # ==========================================
       # 12. Grant Gradle Execution Permission
+      # ==========================================
       - name: Grant Gradle Permission
-        shell: bash
         run: |
           if [ -f gradlew ]; then
             chmod +x gradlew
           fi
 
+      # ==========================================
       # 13. Verify Build Environment
+      # ==========================================
       - name: Verify Build Environment
         shell: bash
         run: |
           set -euo pipefail
 
+          echo "Java:"
           java -version
 
-          echo "Android SDK: $ANDROID_HOME"
+          echo "Android SDK:"
+          echo "$ANDROID_HOME"
 
-          echo "Installed platforms:"
+          echo "Installed Android platforms:"
           ls "$ANDROID_HOME/platforms"
 
-          echo "Installed build tools:"
+          echo "Installed Android build tools:"
           ls "$ANDROID_HOME/build-tools"
+
+          echo "Gradle version:"
 
           if [ -f gradlew ]; then
             ./gradlew --version
@@ -281,29 +314,96 @@ jobs:
             gradle --version
           fi
 
-      # 14. Build Debug APK
-      - name: Build Debug APK
+      # ==========================================
+      # 14. Configure AdMob Environment Variables
+      # ==========================================
+      - name: Configure AdMob Environment Variables
+        env:
+          SECRET_ADMOB_APP_ID: ${{ secrets.ADMOB_APP_ID }}
+          SECRET_ADMOB_BANNER_UNIT_ID: ${{ secrets.ADMOB_BANNER_UNIT_ID }}
+          SECRET_ADMOB_REWARDED_UNIT_ID: ${{ secrets.ADMOB_REWARDED_UNIT_ID }}
+          SECRET_ADMOB_INTERSTITIAL_UNIT_ID: ${{ secrets.ADMOB_INTERSTITIAL_UNIT_ID }}
+          VAR_ADMOB_APP_ID: ${{ vars.ADMOB_APP_ID }}
+          VAR_ADMOB_BANNER_UNIT_ID: ${{ vars.ADMOB_BANNER_UNIT_ID }}
+          VAR_ADMOB_REWARDED_UNIT_ID: ${{ vars.ADMOB_REWARDED_UNIT_ID }}
+          VAR_ADMOB_INTERSTITIAL_UNIT_ID: ${{ vars.ADMOB_INTERSTITIAL_UNIT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "${ADMOB_MODE:-production}" = "test" ]; then
+            USE_TEST_ADS="true"
+          else
+            USE_TEST_ADS="false"
+          fi
+
+          RESOLVED_APP_ID="${SECRET_ADMOB_APP_ID:-${VAR_ADMOB_APP_ID:-ca-app-pub-5903493311782903~5538910203}}"
+          RESOLVED_BANNER_ID="${SECRET_ADMOB_BANNER_UNIT_ID:-${VAR_ADMOB_BANNER_UNIT_ID:-ca-app-pub-5903493311782903/7976964760}}"
+          RESOLVED_REWARDED_ID="${SECRET_ADMOB_REWARDED_UNIT_ID:-${VAR_ADMOB_REWARDED_UNIT_ID:-ca-app-pub-5903493311782903/4861746640}}"
+          RESOLVED_INTERSTITIAL_ID="${SECRET_ADMOB_INTERSTITIAL_UNIT_ID:-${VAR_ADMOB_INTERSTITIAL_UNIT_ID:-ca-app-pub-5903493311782903/8716999669}}"
+
+          {
+            printf 'ADMOB_USE_TEST_ADS=%s\n' "$USE_TEST_ADS"
+            printf 'ADMOB_APP_ID=%s\n' "$RESOLVED_APP_ID"
+            printf 'ADMOB_BANNER_UNIT_ID=%s\n' "$RESOLVED_BANNER_ID"
+            printf 'ADMOB_REWARDED_UNIT_ID=%s\n' "$RESOLVED_REWARDED_ID"
+            printf 'ADMOB_INTERSTITIAL_UNIT_ID=%s\n' "$RESOLVED_INTERSTITIAL_ID"
+          } > .env
+
+          echo "ADMOB_USE_TEST_ADS=$USE_TEST_ADS" >> "$GITHUB_ENV"
+          echo "ADMOB_APP_ID=$RESOLVED_APP_ID" >> "$GITHUB_ENV"
+          echo "ADMOB_BANNER_UNIT_ID=$RESOLVED_BANNER_ID" >> "$GITHUB_ENV"
+          echo "ADMOB_REWARDED_UNIT_ID=$RESOLVED_REWARDED_ID" >> "$GITHUB_ENV"
+          echo "ADMOB_INTERSTITIAL_UNIT_ID=$RESOLVED_INTERSTITIAL_ID" >> "$GITHUB_ENV"
+
+          echo "AdMob environment variables configured (.env generated, ADMOB_USE_TEST_ADS=$USE_TEST_ADS)"
+
+      # ==========================================
+      # 15. Build Kingdom Walker APK
+      # ==========================================
+      - name: Build Kingdom Walker APK
         shell: bash
         run: |
           set -euo pipefail
 
           mkdir -p build-logs
 
+          if [ "${ADMOB_MODE:-production}" = "test" ]; then
+            USE_TEST_ADS="true"
+          else
+            USE_TEST_ADS="false"
+          fi
+          echo "Building APK with ADMOB_USE_TEST_ADS=$USE_TEST_ADS"
+
           if [ -f gradlew ]; then
             ./gradlew clean assembleDebug \
+              -PADMOB_USE_TEST_ADS="$USE_TEST_ADS" \
+              -PADMOB_APP_ID="$ADMOB_APP_ID" \
+              -PADMOB_BANNER_UNIT_ID="$ADMOB_BANNER_UNIT_ID" \
+              -PADMOB_REWARDED_UNIT_ID="$ADMOB_REWARDED_UNIT_ID" \
+              -PADMOB_INTERSTITIAL_UNIT_ID="$ADMOB_INTERSTITIAL_UNIT_ID" \
               --stacktrace \
+              --info \
               --no-daemon \
               --console=plain \
               2>&1 | tee build-logs/gradle-build.log
           else
             gradle clean assembleDebug \
+              -PADMOB_USE_TEST_ADS="$USE_TEST_ADS" \
+              -PADMOB_APP_ID="$ADMOB_APP_ID" \
+              -PADMOB_BANNER_UNIT_ID="$ADMOB_BANNER_UNIT_ID" \
+              -PADMOB_REWARDED_UNIT_ID="$ADMOB_REWARDED_UNIT_ID" \
+              -PADMOB_INTERSTITIAL_UNIT_ID="$ADMOB_INTERSTITIAL_UNIT_ID" \
               --stacktrace \
+              --info \
               --no-daemon \
               --console=plain \
               2>&1 | tee build-logs/gradle-build.log
           fi
 
+      # ==========================================
       # 15. Verify APK Signing Certificate
+      # ==========================================
       - name: Verify APK Signing Certificate
         shell: bash
         run: |
@@ -323,6 +423,8 @@ jobs:
             echo "::error::apksigner not found"
             exit 1
           fi
+
+          mkdir -p build-logs
 
           "$APKSIGNER" verify --print-certs "$APK" \
             | tee build-logs/apk-certificate.txt
@@ -347,20 +449,22 @@ jobs:
           echo "Actual APK SHA-1: $ACTUAL"
 
           if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
-            echo "::error::APK signing certificate mismatch"
+            echo "::error::APK signing fingerprint mismatch"
             exit 1
           fi
 
           echo "APK signing certificate verified successfully"
 
           {
-            echo "## Kingdom Walker Signing Certificate"
+            echo "## APK Signing Certificate"
             echo '```text'
             cat build-logs/apk-certificate.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # ==========================================
       # 16. Prepare Final APK
+      # ==========================================
       - name: Prepare Final APK
         shell: bash
         run: |
@@ -380,58 +484,51 @@ jobs:
 
           ls -lh release/Kingdom-Walker.apk
 
+      # ==========================================
       # 17. Upload APK
+      # ==========================================
       - name: Upload Kingdom Walker APK
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: Kingdom-Walker-APK
           path: release/Kingdom-Walker.apk
           retention-days: 30
           if-no-files-found: error
 
-      # 18. Upload Build Logs
+      # ==========================================
+      # 18. Upload Build Logs Even On Failure
+      # ==========================================
       - name: Upload Build Logs
         if: always()
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v7
         with:
           name: Kingdom-Walker-Build-Logs
           path: build-logs/
           retention-days: 7
           if-no-files-found: ignore
 
-      # 19. Build Success Summary
-      - name: Build Success Summary
-        if: success()
-        shell: bash
-        run: |
-          {
-            echo "## Kingdom Walker APK Build Successful"
-            echo ""
-            echo "- Permanent signing certificate verified"
-            echo "- Firebase configuration validated"
-            echo "- APK generated successfully"
-            echo "- Download Kingdom-Walker-APK from Artifacts"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      # 20. Build Failure Summary
+      # ==========================================
+      # 19. Build Failure Summary
+      # ==========================================
       - name: Build Failure Summary
         if: failure()
         shell: bash
         run: |
-          echo "## Kingdom Walker Build Failed" \
-            >> "$GITHUB_STEP_SUMMARY"
+          echo "## Kingdom Walker Build Failed" >> "$GITHUB_STEP_SUMMARY"
 
           if [ -f build-logs/gradle-build.log ]; then
+            echo "Last 80 lines of Gradle output:"
             tail -n 80 build-logs/gradle-build.log
           else
             echo "Build failed before Gradle compilation."
-            echo "Check SDK, Firebase and keystore steps."
+            echo "Check the failed SDK, Firebase or keystore step."
           fi
 
-      # 21. Cleanup Signing Files
+      # ==========================================
+      # 20. Cleanup Sensitive Signing Files
+      # ==========================================
       - name: Cleanup Signing Files
         if: always()
-        shell: bash
         run: |
           rm -f "$GITHUB_WORKSPACE/debug.keystore"
           rm -f "$HOME/.android/debug.keystore"

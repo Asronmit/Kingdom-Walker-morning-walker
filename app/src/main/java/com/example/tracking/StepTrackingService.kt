@@ -212,6 +212,9 @@ class StepTrackingService : Service(), SensorEventListener {
     }
 
     private fun processRealLocation(location: Location) {
+        if (isHardcodedEmulatorCoordinate(location.latitude, location.longitude)) {
+            return
+        }
         // GPS accuracy filtering (still seed initial map center if no location recorded yet)
         if (location.hasAccuracy() && location.accuracy > rules.maxGpsAccuracyMeters) {
             TrackingSessionBus.update { snap ->

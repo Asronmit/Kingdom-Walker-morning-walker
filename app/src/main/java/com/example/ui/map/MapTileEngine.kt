@@ -25,11 +25,11 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * 100% free, keyless live map tile styles (OpenStreetMap, CARTO, Esri World Street & Imagery).
- * Zero Google Maps SDK or Maps API key is required.
+ * 100% free, keyless live map tile styles (OpenStreetMap & Esri World Street / Imagery).
+ * Zero Google Maps SDK, CARTO key, or Maps API key is required.
  */
 enum class MapTileStyle(val key: String, val attribution: String, val maxNativeZoom: Int) {
-    STREET("street", "Free Live Map • © OpenStreetMap & CARTO", 19),
+    STREET("street", "Free Live Map • © OpenStreetMap & Esri", 19),
     SATELLITE("sat", "Free Satellite • © Esri World Imagery", 17)
 }
 
@@ -88,7 +88,18 @@ object MapTileCache {
 
     fun init(context: Context) {
         if (cacheDir == null) {
-            cacheDir = File(context.applicationContext.cacheDir, "kingdom_walker_free_tiles_v3")
+            val baseCache = context.applicationContext.cacheDir
+            cacheDir = File(baseCache, "kingdom_walker_osm_esri_tiles_v1")
+            // Purge any legacy tile cache folders so old CARTO watermark tiles are removed on upgrade
+            scope.launch {
+                runCatching {
+                    baseCache.listFiles()?.forEach { f ->
+                        if (f.isDirectory && f.name.startsWith("kingdom_walker_free_tiles")) {
+                            f.deleteRecursively()
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -208,17 +219,14 @@ object MapTileCache {
     }
 
     private fun tileUrlsFor(style: MapTileStyle, z: Int, x: Int, y: Int): List<String> {
-        val sub = listOf("a", "b", "c", "d")[(x + y).and(Int.MAX_VALUE) % 4]
         return when (style) {
             MapTileStyle.STREET -> listOf(
-                // 1. Free keyless CARTO Voyager 256x256 street tiles (fast global CDN, full street labels)
-                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
-                // 2. Free keyless official OpenStreetMap tiles
+                // 1. Free keyless official OpenStreetMap street tiles
                 "https://tile.openstreetmap.org/$z/$x/$y.png",
-                // 3. Free keyless Esri World Street Map fallback
+                // 2. Free keyless Esri World Street Map tiles
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
-                // 4. Free keyless CARTO Light fallback
-                "https://$sub.basemaps.cartocdn.com/light_all/$z/$x/$y.png"
+                // 3. Free keyless Esri World Topographic street tiles
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Topo_Map/MapServer/tile/$z/$y/$x"
             )
             MapTileStyle.SATELLITE -> listOf(
                 // 1. Free keyless Esri World Imagery satellite tiles

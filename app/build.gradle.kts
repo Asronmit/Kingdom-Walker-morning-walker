@@ -40,16 +40,76 @@ android {
     }
   }
 
+  // Resolve AdMob production IDs from environment variables (GitHub Actions / CI), Gradle properties (-P),
+  // or .env / .env.example files.
+  val dotEnvMap = mutableMapOf<String, String>().apply {
+    listOf(rootProject.file(".env.example"), rootProject.file(".env")).forEach { f ->
+      if (f.isFile) {
+        f.readLines().forEach { rawLine ->
+          val line = rawLine.trim()
+          if (line.isNotEmpty() && !line.startsWith("#") && line.contains("=")) {
+            val k = line.substringBefore("=").trim()
+            val v = line.substringAfter("=").trim().removeSurrounding("\"")
+            if (k.isNotEmpty() && v.isNotEmpty()) put(k, v)
+          }
+        }
+      }
+    }
+  }
+  fun resolveAdMobProp(key: String, fallback: String): String {
+    val fromEnv = System.getenv(key)?.trim()?.takeIf { it.isNotBlank() }
+    val fromGradle = (project.findProperty(key) as? String)?.trim()?.takeIf { it.isNotBlank() }
+    val fromDotEnv = dotEnvMap[key]?.trim()?.takeIf { it.isNotBlank() }
+    return fromEnv ?: fromGradle ?: fromDotEnv ?: fallback
+  }
+
+  val rawAppId = resolveAdMobProp("ADMOB_APP_ID", "ca-app-pub-5903493311782903~5538910203")
+  // An AdMob App ID must contain '~' (not '/')
+  val envAdMobAppId = if (rawAppId.contains("~")) rawAppId else rawAppId.replace("/", "~")
+
+  fun resolveValidUnitId(key: String, defaultUnitId: String): String {
+    val raw = resolveAdMobProp(key, defaultUnitId)
+    // An AdMob Ad Unit ID must contain '/' (not '~'). If an App ID with '~' was accidentally pasted into
+    // ADMOB_BANNER_UNIT_ID (such as ca-app-pub-5903493311782903~3703743499), use the valid Banner Ad Unit ID.
+    return when {
+      raw.contains("/") -> raw
+      raw == "ca-app-pub-5903493311782903~3703743499" || raw == "ca-app-pub-5903493311782903~5538910203" -> defaultUnitId
+      raw.contains("~") -> raw.replace("~", "/")
+      else -> defaultUnitId
+    }
+  }
+
+  val envAdMobBannerId = resolveValidUnitId("ADMOB_BANNER_UNIT_ID", "ca-app-pub-5903493311782903/7976964760")
+  val envAdMobRewardedId = resolveValidUnitId("ADMOB_REWARDED_UNIT_ID", "ca-app-pub-5903493311782903/4861746640")
+  val envAdMobInterstitialId = resolveValidUnitId("ADMOB_INTERSTITIAL_UNIT_ID", "ca-app-pub-5903493311782903/8716999669")
+
   buildTypes {
     release {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      // Production build variant: serve live AdMob units configured via environment variables / .env
+      manifestPlaceholders["ADMOB_APP_ID"] = envAdMobAppId
+      buildConfigField("boolean", "ADMOB_USE_TEST_ADS", "false")
+      buildConfigField("String", "ADMOB_PROD_APP_ID", "\"$envAdMobAppId\"")
+      buildConfigField("String", "ADMOB_PROD_BANNER_ID", "\"$envAdMobBannerId\"")
+      buildConfigField("String", "ADMOB_PROD_REWARDED_ID", "\"$envAdMobRewardedId\"")
+      buildConfigField("String", "ADMOB_PROD_INTERSTITIAL_ID", "\"$envAdMobInterstitialId\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      // Defaults to false so APKs built via assembleDebug (both in AI Studio and GitHub Actions)
+      // request your real production AdMob units instead of Google's sample "Test Ad" banner.
+      // Pass -PADMOB_USE_TEST_ADS=true or set ADMOB_USE_TEST_ADS=true in .env if you want sample test ads.
+      val debugUseTestAds = resolveAdMobProp("ADMOB_USE_TEST_ADS", "false").equals("true", ignoreCase = true)
+      manifestPlaceholders["ADMOB_APP_ID"] = envAdMobAppId
+      buildConfigField("boolean", "ADMOB_USE_TEST_ADS", debugUseTestAds.toString())
+      buildConfigField("String", "ADMOB_PROD_APP_ID", "\"$envAdMobAppId\"")
+      buildConfigField("String", "ADMOB_PROD_BANNER_ID", "\"$envAdMobBannerId\"")
+      buildConfigField("String", "ADMOB_PROD_REWARDED_ID", "\"$envAdMobRewardedId\"")
+      buildConfigField("String", "ADMOB_PROD_INTERSTITIAL_ID", "\"$envAdMobInterstitialId\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -76,6 +136,7 @@ secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
+  ignoreList.add("ADMOB_USE_TEST_ADS")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

@@ -42,7 +42,7 @@ sealed interface CaptureValidationResult {
 
 object TerritoryCaptureEngine {
     private const val EARTH_RADIUS_M = 6_371_000.0
-    val DEFAULT_FALLBACK_CENTER = GeoPointData(20.5937, 78.9629)
+    val DEFAULT_FALLBACK_CENTER = GeoPointData(28.6139, 77.2090)
 
     fun haversineMeters(a: GeoPointData, b: GeoPointData): Double {
         val dLat = Math.toRadians(b.lat - a.lat)

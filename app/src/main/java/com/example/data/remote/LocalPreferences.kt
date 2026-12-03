@@ -22,9 +22,9 @@ data class SavedMapLocation(
 
 class LocalPreferences(private val context: Context) {
     private val onboardingDoneKey = booleanPreferencesKey("onboarding_completed")
-    private val pinnedLatKey = doublePreferencesKey("pinned_map_lat")
-    private val pinnedLngKey = doublePreferencesKey("pinned_map_lng")
-    private val pinnedLabelKey = stringPreferencesKey("pinned_map_label")
+    private val pinnedLatKey = doublePreferencesKey("pinned_map_lat_v2")
+    private val pinnedLngKey = doublePreferencesKey("pinned_map_lng_v2")
+    private val pinnedLabelKey = stringPreferencesKey("pinned_map_label_v2")
 
     val onboardingCompleted: Flow<Boolean> = context.stepKingdomDataStore.data
         .map { prefs -> prefs[onboardingDoneKey] ?: false }

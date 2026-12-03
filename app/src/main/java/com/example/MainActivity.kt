@@ -53,6 +53,7 @@ import com.example.data.remote.StepKingdomRepository
 import com.example.data.remote.authStateFlow
 import com.example.data.remote.performSignOut
 import com.example.monetization.AdMobBannerSlot
+import com.example.monetization.InterstitialAdController
 import com.example.monetization.RewardedAdController
 import com.example.monetization.SubscriptionBillingManager
 import com.example.ui.components.AppTab
@@ -233,6 +234,7 @@ private fun AuthenticatedStepKingdomApp(
 
     val activity = remember(context) { context.findActivity() }
     val rewardedAdController = remember(context) { RewardedAdController(context.applicationContext) }
+    val interstitialAdController = remember(context) { InterstitialAdController(context.applicationContext) }
     val rewardedAdState by rewardedAdController.state.collectAsStateWithLifecycle()
     val billingManager = remember(context, viewModel) {
         SubscriptionBillingManager(
@@ -385,6 +387,7 @@ private fun AuthenticatedStepKingdomApp(
                 }
                 LaunchedEffect(profile.subscriptionActive) {
                     rewardedAdController.preloadIfNeeded(isSubscribed = profile.subscriptionActive)
+                    interstitialAdController.preloadIfNeeded(isSubscribed = profile.subscriptionActive)
                 }
 
                 val territories = (territoriesState as? UiState.Success)?.data.orEmpty()
@@ -573,11 +576,18 @@ private fun AuthenticatedStepKingdomApp(
                     )
                 }
 
-                // Modals
+                // Modals (with natural-transition interstitial ads for Free users after capture or battle outcome)
                 captureCelebration?.let { data ->
                     TerritoryCapturedDialog(
                         data = data,
-                        onDismiss = { viewModel.dismissCaptureCelebration() }
+                        onDismiss = {
+                            viewModel.dismissCaptureCelebration()
+                            interstitialAdController.showIfAvailable(
+                                activity = activity,
+                                isSubscribed = profile.subscriptionActive,
+                                transitionName = "territory_capture_complete"
+                            )
+                        }
                     )
                 }
 
@@ -599,7 +609,14 @@ private fun AuthenticatedStepKingdomApp(
                 battleOutcomeModal?.let { outcome ->
                     BattleOutcomeDialog(
                         outcome = outcome,
-                        onDismiss = { viewModel.dismissBattleOutcomeModal() }
+                        onDismiss = {
+                            viewModel.dismissBattleOutcomeModal()
+                            interstitialAdController.showIfAvailable(
+                                activity = activity,
+                                isSubscribed = profile.subscriptionActive,
+                                transitionName = "battle_outcome_dismissed"
+                            )
+                        }
                     )
                 }
 
