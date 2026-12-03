@@ -20,27 +20,38 @@ jobs:
       ANDROID_PACKAGE_NAME: com.aistudio.stepkingdom.rkvmqz
 
     steps:
+      # 1. Checkout repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      # 2. Setup Java
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # 3. Setup Android SDK
+      # Legacy tools package removed
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: 'yes'
+          log-accepted-android-sdk-licenses: 'false'
+          packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
 
+      # 4. Setup Gradle
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
+      # 5. Configure Android SDK path
       - name: Configure Android SDK
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
+      # 6. Restore permanent signing keystore
       - name: Restore Permanent Signing Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -58,8 +69,12 @@ jobs:
           cp "$HOME/.android/debug.keystore" \
             "$GITHUB_WORKSPACE/debug.keystore"
 
+          chmod 600 "$HOME/.android/debug.keystore"
+          chmod 600 "$GITHUB_WORKSPACE/debug.keystore"
+
           echo "Permanent keystore restored successfully"
 
+      # 7. Display SHA-1 and SHA-256
       - name: Display SHA-1 and SHA-256 Fingerprints
         run: |
           keytool -list -v \
@@ -67,6 +82,7 @@ jobs:
             -alias androiddebugkey \
             -storepass android
 
+      # 8. Configure Firebase
       - name: Configure Firebase
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
@@ -81,6 +97,9 @@ jobs:
             exit 1
           fi
 
+          echo "Firebase configuration file is available"
+
+      # 9. Validate Firebase configuration
       - name: Validate Firebase Configuration
         run: |
           python3 <<'PY'
@@ -131,20 +150,36 @@ jobs:
           print("Web OAuth client verified")
           PY
 
+      # 10. Grant Gradle permission
       - name: Grant Gradle Permission
         run: |
           if [ -f gradlew ]; then
             chmod +x gradlew
           fi
 
+      # 11. Display build environment
+      - name: Verify Build Environment
+        run: |
+          java -version
+          echo "Android SDK: $ANDROID_HOME"
+          sdkmanager --list_installed
+
+          if [ -f gradlew ]; then
+            ./gradlew --version
+          else
+            gradle --version
+          fi
+
+      # 12. Build APK
       - name: Build Debug APK
         run: |
           if [ -f gradlew ]; then
-            ./gradlew clean assembleDebug --stacktrace
+            ./gradlew clean assembleDebug --stacktrace --no-daemon
           else
-            gradle clean assembleDebug --stacktrace
+            gradle clean assembleDebug --stacktrace --no-daemon
           fi
 
+      # 13. Verify APK signing certificate
       - name: Verify APK Signing Certificate
         run: |
           APK=$(find app/build/outputs/apk/debug \
@@ -155,8 +190,12 @@ jobs:
             exit 1
           fi
 
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
-            -name apksigner | sort -V | tail -n 1)
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+
+          if [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found"
+            exit 1
+          fi
 
           "$APKSIGNER" verify --print-certs "$APK"
 
@@ -172,6 +211,9 @@ jobs:
             | head -n 1 | awk '{print $NF}' \
             | tr -d ':' | tr '[:upper:]' '[:lower:]')
 
+          echo "Expected SHA-1: $EXPECTED"
+          echo "Actual APK SHA-1: $ACTUAL"
+
           if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
             echo "::error::APK signing fingerprint mismatch"
             exit 1
@@ -179,6 +221,7 @@ jobs:
 
           echo "APK signing certificate verified successfully"
 
+      # 14. Prepare APK
       - name: Prepare APK
         run: |
           mkdir -p release
@@ -186,8 +229,16 @@ jobs:
           APK=$(find app/build/outputs/apk/debug \
             -name "*.apk" | head -n 1)
 
+          if [ -z "$APK" ]; then
+            echo "::error::APK file not found"
+            exit 1
+          fi
+
           cp "$APK" release/Kingdom-Walker.apk
 
+          ls -lh release/Kingdom-Walker.apk
+
+      # 15. Upload APK
       - name: Upload Kingdom Walker APK
         uses: actions/upload-artifact@v4
         with:
@@ -195,3 +246,10 @@ jobs:
           path: release/Kingdom-Walker.apk
           retention-days: 30
           if-no-files-found: error
+
+      # 16. Remove temporary signing files
+      - name: Cleanup Signing Files
+        if: always()
+        run: |
+          rm -f "$GITHUB_WORKSPACE/debug.keystore"
+          rm -f "$HOME/.android/debug.keystore"
