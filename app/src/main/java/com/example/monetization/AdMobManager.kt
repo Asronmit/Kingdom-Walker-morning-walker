@@ -2,6 +2,7 @@ package com.example.monetization
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.pm.PackageManager
 import android.os.Handler
 import android.os.Looper
@@ -11,13 +12,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import java.lang.ref.WeakReference
 import com.example.BuildConfig
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdListener
@@ -278,31 +286,129 @@ object AdMobManager {
     }.getOrDefault("")
 }
 
+private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findHostActivity()
+    else -> null
+}
+
 class RewardedAdController(private val appContext: Context) {
     private var rewardedAd: RewardedAd? = null
     private var loadedUnitId: String = AdMobManager.rewardedUnitId
+    private var activityRef: WeakReference<Activity>? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var loadStartedAtMillis: Long = 0L
+    private var loadAttemptId: Int = 0
+    private var retryRunnable: Runnable? = null
+    private var watchdogRunnable: Runnable? = null
+
+    private data class PendingShowRequest(
+        val activityRef: WeakReference<Activity>,
+        val onEarnedReward: () -> Unit,
+        val onStatusMessage: (String) -> Unit
+    )
+
+    private var pendingShowRequest: PendingShowRequest? = null
 
     private val _state = MutableStateFlow(RewardedAdUiState())
     val state: StateFlow<RewardedAdUiState> = _state.asStateFlow()
 
-    fun preloadIfNeeded(isSubscribed: Boolean) {
+    companion object {
+        private const val LOAD_WATCHDOG_TIMEOUT_MS = 10_000L
+        private const val POST_DISMISS_PRELOAD_DELAY_MS = 650L
+        private const val AUTO_RETRY_DELAY_MS = 4_500L
+    }
+
+    fun attachActivity(activity: Activity?) {
+        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            activityRef = WeakReference(activity)
+        }
+    }
+
+    private fun activeContextForLoad(): Context {
+        val act = activityRef?.get()
+        return if (act != null && !act.isFinishing && !act.isDestroyed) act else appContext
+    }
+
+    private fun cancelScheduledTimers() {
+        retryRunnable?.let { mainHandler.removeCallbacks(it) }
+        retryRunnable = null
+        watchdogRunnable?.let { mainHandler.removeCallbacks(it) }
+        watchdogRunnable = null
+    }
+
+    fun preloadIfNeeded(
+        isSubscribed: Boolean,
+        activity: Activity? = null,
+        forceReload: Boolean = false
+    ) {
+        attachActivity(activity)
         if (isSubscribed) {
+            cancelScheduledTimers()
+            pendingShowRequest = null
             rewardedAd = null
             _state.value = RewardedAdUiState(isLoading = false, isReady = false, errorMessage = null)
             return
         }
-        if (rewardedAd != null || _state.value.isLoading) return
+
+        if (!forceReload && rewardedAd != null) {
+            _state.value = RewardedAdUiState(isLoading = false, isReady = true, errorMessage = null)
+            return
+        }
+
+        val now = System.currentTimeMillis()
+        val isStuckLoading = _state.value.isLoading && (now - loadStartedAtMillis > LOAD_WATCHDOG_TIMEOUT_MS)
+        if (!forceReload && _state.value.isLoading && !isStuckLoading) {
+            return
+        }
+
+        cancelScheduledTimers()
+        if (forceReload) {
+            rewardedAd = null
+        }
 
         val candidates = AdMobManager.rewardedCandidateUnitIds()
+        val currentAttempt = ++loadAttemptId
+        loadStartedAtMillis = now
         _state.value = RewardedAdUiState(isLoading = true, isReady = false, errorMessage = null)
 
+        val timeoutTask = Runnable {
+            if (loadAttemptId == currentAttempt && _state.value.isLoading && rewardedAd == null) {
+                Log.w(AdMobManager.TAG, "[RewardedAd] Load watchdog timeout after ${LOAD_WATCHDOG_TIMEOUT_MS}ms — resetting loader state")
+                _state.value = RewardedAdUiState(
+                    isLoading = false,
+                    isReady = false,
+                    errorMessage = "Ad request timed out. Tap Watch Ad to retry."
+                )
+                val pending = pendingShowRequest
+                pendingShowRequest = null
+                pending?.onStatusMessage?.invoke("Ad request timed out. Tap Watch Ad to try again.")
+            }
+        }
+        watchdogRunnable = timeoutTask
+        mainHandler.postDelayed(timeoutTask, LOAD_WATCHDOG_TIMEOUT_MS)
+
         AdMobManager.initialize(appContext) {
-            loadCandidateAtIndex(candidates, 0)
+            loadCandidateAtIndex(candidates, 0, currentAttempt)
         }
     }
 
-    private fun loadCandidateAtIndex(candidates: List<String>, index: Int) {
+    private fun scheduleBackgroundRetry() {
+        retryRunnable?.let { mainHandler.removeCallbacks(it) }
+        val task = Runnable {
+            if (rewardedAd == null && !_state.value.isLoading) {
+                Log.i(AdMobManager.TAG, "[RewardedAd] Running scheduled background retry...")
+                preloadIfNeeded(isSubscribed = false)
+            }
+        }
+        retryRunnable = task
+        mainHandler.postDelayed(task, AUTO_RETRY_DELAY_MS)
+    }
+
+    private fun loadCandidateAtIndex(candidates: List<String>, index: Int, attemptId: Int) {
+        if (attemptId != loadAttemptId) return
         if (index >= candidates.size) {
+            cancelScheduledTimers()
             rewardedAd = null
             _state.value = RewardedAdUiState(
                 isLoading = false,
@@ -313,17 +419,20 @@ class RewardedAdController(private val appContext: Context) {
         }
         val unitId = candidates[index]
         val isTestUnit = AdMobManager.isGoogleTestId(unitId)
+        val loadContext = activeContextForLoad()
         Log.i(
             AdMobManager.TAG,
-            "[RewardedAd] Requesting ad (${index + 1}/${candidates.size}) | unitId=$unitId | isTestUnit=$isTestUnit | buildType=${BuildConfig.BUILD_TYPE}"
+            "[RewardedAd] Requesting ad (${index + 1}/${candidates.size}) | unitId=$unitId | isTestUnit=$isTestUnit | context=${loadContext.javaClass.simpleName} | buildType=${BuildConfig.BUILD_TYPE}"
         )
         runCatching {
             RewardedAd.load(
-                appContext,
+                loadContext,
                 unitId,
                 AdRequest.Builder().build(),
                 object : RewardedAdLoadCallback() {
                     override fun onAdLoaded(ad: RewardedAd) {
+                        if (attemptId != loadAttemptId) return
+                        cancelScheduledTimers()
                         rewardedAd = ad
                         loadedUnitId = unitId
                         _state.value = RewardedAdUiState(isLoading = false, isReady = true, errorMessage = null)
@@ -331,40 +440,80 @@ class RewardedAdController(private val appContext: Context) {
                             AdMobManager.TAG,
                             "[RewardedAd] Loaded successfully | unitId=$unitId | responseId=${ad.responseInfo.responseId} | adapter=${ad.responseInfo.mediationAdapterClassName}"
                         )
+
+                        // If the user tapped "Watch Ad" while it was loading, automatically show it right away!
+                        val pending = pendingShowRequest
+                        if (pending != null) {
+                            pendingShowRequest = null
+                            val act = pending.activityRef.get() ?: activityRef?.get()
+                            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                                Log.i(AdMobManager.TAG, "[RewardedAd] Auto-showing queued rewarded ad after load completed")
+                                presentLoadedAd(
+                                    ad = ad,
+                                    unitId = unitId,
+                                    activity = act,
+                                    onEarnedReward = pending.onEarnedReward,
+                                    onStatusMessage = pending.onStatusMessage
+                                )
+                            }
+                        }
                     }
 
                     override fun onAdFailedToLoad(loadError: LoadAdError) {
+                        if (attemptId != loadAttemptId) return
                         Log.w(
                             AdMobManager.TAG,
                             "[RewardedAd] Failed to load | unitId=$unitId | code=${loadError.code} | domain=${loadError.domain} | message=${loadError.message}"
                         )
                         if (index + 1 < candidates.size) {
                             Log.i(AdMobManager.TAG, "[RewardedAd] Retrying with fallback unit (${candidates[index + 1]})")
-                            loadCandidateAtIndex(candidates, index + 1)
+                            loadCandidateAtIndex(candidates, index + 1, attemptId)
                         } else {
+                            cancelScheduledTimers()
                             rewardedAd = null
+                            val friendlyError = formatAdLoadError(loadError)
                             _state.value = RewardedAdUiState(
                                 isLoading = false,
                                 isReady = false,
-                                errorMessage = loadError.message.ifBlank { "Ad not ready right now. Tap to retry." }
+                                errorMessage = friendlyError
                             )
+                            val pending = pendingShowRequest
+                            pendingShowRequest = null
+                            pending?.onStatusMessage?.invoke(friendlyError)
+                            scheduleBackgroundRetry()
                         }
                     }
                 }
             )
         }.onFailure { err ->
+            if (attemptId != loadAttemptId) return
             Log.e(AdMobManager.TAG, "[RewardedAd] Exception during load request: ${err.message}", err)
             if (index + 1 < candidates.size) {
-                loadCandidateAtIndex(candidates, index + 1)
+                loadCandidateAtIndex(candidates, index + 1, attemptId)
             } else {
+                cancelScheduledTimers()
                 rewardedAd = null
+                val msg = err.message ?: "Could not load AdMob ad."
                 _state.value = RewardedAdUiState(
                     isLoading = false,
                     isReady = false,
-                    errorMessage = err.message ?: "Could not load AdMob ad."
+                    errorMessage = msg
                 )
+                val pending = pendingShowRequest
+                pendingShowRequest = null
+                pending?.onStatusMessage?.invoke(msg)
+                scheduleBackgroundRetry()
             }
         }
+    }
+
+    private fun formatAdLoadError(loadError: LoadAdError): String = when (loadError.code) {
+        AdRequest.ERROR_CODE_NO_FILL ->
+            "AdMob has no video ad available right now (No Fill / cooldown). Retrying automatically in a few seconds..."
+        AdRequest.ERROR_CODE_NETWORK_ERROR ->
+            "Network error while loading AdMob ad. Check your connection and tap Watch Ad again."
+        else ->
+            "AdMob ad is preparing (${loadError.message}). Retrying automatically..."
     }
 
     fun showRewardedAd(
@@ -374,6 +523,7 @@ class RewardedAdController(private val appContext: Context) {
         onEarnedReward: () -> Unit,
         onStatusMessage: (String) -> Unit
     ) {
+        attachActivity(activity)
         if (isSubscribed) {
             onStatusMessage("Ad-Free Pro subscription is active — ads are disabled.")
             return
@@ -382,19 +532,51 @@ class RewardedAdController(private val appContext: Context) {
             onStatusMessage("Daily limit reached (10/10 ads watched). Come back tomorrow!")
             return
         }
-        if (activity == null) {
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
             onStatusMessage("Unable to open ad right now. Please try again.")
             return
         }
 
         val ad = rewardedAd
         if (ad == null) {
-            onStatusMessage("Loading AdMob rewarded ad... tap Watch Ad again in a moment.")
-            preloadIfNeeded(isSubscribed = false)
+            // Queue auto-show so the ad opens automatically the moment loading finishes!
+            pendingShowRequest = PendingShowRequest(
+                activityRef = WeakReference(activity),
+                onEarnedReward = onEarnedReward,
+                onStatusMessage = onStatusMessage
+            )
+            onStatusMessage("Loading AdMob video ad... it will open automatically in a moment.")
+            val isStaleLoad = !_state.value.isLoading ||
+                (System.currentTimeMillis() - loadStartedAtMillis > 5_000L)
+            preloadIfNeeded(
+                isSubscribed = false,
+                activity = activity,
+                forceReload = isStaleLoad
+            )
             return
         }
 
-        val unitId = loadedUnitId
+        pendingShowRequest = null
+        presentLoadedAd(
+            ad = ad,
+            unitId = loadedUnitId,
+            activity = activity,
+            onEarnedReward = onEarnedReward,
+            onStatusMessage = onStatusMessage
+        )
+    }
+
+    private fun presentLoadedAd(
+        ad: RewardedAd,
+        unitId: String,
+        activity: Activity,
+        onEarnedReward: () -> Unit,
+        onStatusMessage: (String) -> Unit
+    ) {
+        // Clear current reference immediately so it cannot be shown twice
+        rewardedAd = null
+        _state.value = RewardedAdUiState(isLoading = false, isReady = false, errorMessage = null)
+
         var earned = false
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
@@ -414,12 +596,13 @@ class RewardedAdController(private val appContext: Context) {
 
             override fun onAdDismissedFullScreenContent() {
                 Log.i(AdMobManager.TAG, "[RewardedAd] Dismissed | unitId=$unitId | rewardEarned=$earned")
-                rewardedAd = null
-                _state.value = RewardedAdUiState(isLoading = false, isReady = false)
                 if (!earned) {
                     onStatusMessage("Watch the full ad to earn your Step Coins.")
                 }
-                preloadIfNeeded(isSubscribed = false)
+                // Wait 650ms for AdActivity teardown and MainActivity resume before preloading the next ad
+                mainHandler.postDelayed({
+                    preloadIfNeeded(isSubscribed = false, activity = activityRef?.get(), forceReload = true)
+                }, POST_DISMISS_PRELOAD_DELAY_MS)
             }
 
             override fun onAdFailedToShowFullScreenContent(adError: AdError) {
@@ -427,14 +610,15 @@ class RewardedAdController(private val appContext: Context) {
                     AdMobManager.TAG,
                     "[RewardedAd] Failed to show | unitId=$unitId | code=${adError.code} | message=${adError.message}"
                 )
-                rewardedAd = null
                 _state.value = RewardedAdUiState(
                     isLoading = false,
                     isReady = false,
                     errorMessage = adError.message
                 )
-                onStatusMessage("Could not display ad. Reloading...")
-                preloadIfNeeded(isSubscribed = false)
+                onStatusMessage("Could not display ad (${adError.message}). Reloading next ad...")
+                mainHandler.postDelayed({
+                    preloadIfNeeded(isSubscribed = false, activity = activityRef?.get(), forceReload = true)
+                }, POST_DISMISS_PRELOAD_DELAY_MS)
             }
         }
 
@@ -452,29 +636,49 @@ class RewardedAdController(private val appContext: Context) {
 }
 
 /**
- * Interstitial Ad controller with production-first loading, fallback on no-fill, and 90s frequency cap.
+ * Interstitial Ad controller with production-first loading, Activity context binding, and 90s frequency cap.
  * Disabled automatically for Pro subscribers.
  */
 class InterstitialAdController(private val appContext: Context) {
     private var interstitialAd: InterstitialAd? = null
     private var loadedUnitId: String = AdMobManager.interstitialUnitId
     private var isLoading: Boolean = false
+    private var loadStartedAtMillis: Long = 0L
     private var lastShownAtMillis: Long = 0L
+    private var activityRef: WeakReference<Activity>? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
         private const val MIN_INTERSTITIAL_INTERVAL_MS = 90_000L
+        private const val LOAD_WATCHDOG_TIMEOUT_MS = 10_000L
+        private const val POST_DISMISS_PRELOAD_DELAY_MS = 650L
     }
 
-    fun preloadIfNeeded(isSubscribed: Boolean) {
+    fun attachActivity(activity: Activity?) {
+        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
+            activityRef = WeakReference(activity)
+        }
+    }
+
+    private fun activeContextForLoad(): Context {
+        val act = activityRef?.get()
+        return if (act != null && !act.isFinishing && !act.isDestroyed) act else appContext
+    }
+
+    fun preloadIfNeeded(isSubscribed: Boolean, activity: Activity? = null) {
+        attachActivity(activity)
         if (isSubscribed) {
             interstitialAd = null
             isLoading = false
             return
         }
-        if (interstitialAd != null || isLoading) return
+        val now = System.currentTimeMillis()
+        val isStuck = isLoading && (now - loadStartedAtMillis > LOAD_WATCHDOG_TIMEOUT_MS)
+        if (interstitialAd != null || (isLoading && !isStuck)) return
 
         val candidates = AdMobManager.interstitialCandidateUnitIds()
         isLoading = true
+        loadStartedAtMillis = now
 
         AdMobManager.initialize(appContext) {
             loadCandidateAtIndex(candidates, 0)
@@ -489,13 +693,14 @@ class InterstitialAdController(private val appContext: Context) {
         }
         val unitId = candidates[index]
         val isTestUnit = AdMobManager.isGoogleTestId(unitId)
+        val loadContext = activeContextForLoad()
         Log.i(
             AdMobManager.TAG,
-            "[InterstitialAd] Requesting ad (${index + 1}/${candidates.size}) | unitId=$unitId | isTestUnit=$isTestUnit | buildType=${BuildConfig.BUILD_TYPE}"
+            "[InterstitialAd] Requesting ad (${index + 1}/${candidates.size}) | unitId=$unitId | isTestUnit=$isTestUnit | context=${loadContext.javaClass.simpleName} | buildType=${BuildConfig.BUILD_TYPE}"
         )
         runCatching {
             InterstitialAd.load(
-                appContext,
+                loadContext,
                 unitId,
                 AdRequest.Builder().build(),
                 object : InterstitialAdLoadCallback() {
@@ -540,7 +745,8 @@ class InterstitialAdController(private val appContext: Context) {
         transitionName: String = "transition",
         onDismissed: () -> Unit = {}
     ) {
-        if (isSubscribed || activity == null) {
+        attachActivity(activity)
+        if (isSubscribed || activity == null || activity.isFinishing || activity.isDestroyed) {
             onDismissed()
             return
         }
@@ -555,10 +761,11 @@ class InterstitialAdController(private val appContext: Context) {
         }
         val ad = interstitialAd
         if (ad == null) {
-            preloadIfNeeded(isSubscribed = false)
+            preloadIfNeeded(isSubscribed = false, activity = activity)
             onDismissed()
             return
         }
+        interstitialAd = null
         val unitId = loadedUnitId
         lastShownAtMillis = now
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
@@ -579,8 +786,9 @@ class InterstitialAdController(private val appContext: Context) {
 
             override fun onAdDismissedFullScreenContent() {
                 Log.i(AdMobManager.TAG, "[InterstitialAd] Dismissed at '$transitionName' | unitId=$unitId")
-                interstitialAd = null
-                preloadIfNeeded(isSubscribed = false)
+                mainHandler.postDelayed({
+                    preloadIfNeeded(isSubscribed = false, activity = activityRef?.get())
+                }, POST_DISMISS_PRELOAD_DELAY_MS)
                 onDismissed()
             }
 
@@ -589,8 +797,9 @@ class InterstitialAdController(private val appContext: Context) {
                     AdMobManager.TAG,
                     "[InterstitialAd] Failed to show at '$transitionName' | unitId=$unitId | code=${adError.code} | message=${adError.message}"
                 )
-                interstitialAd = null
-                preloadIfNeeded(isSubscribed = false)
+                mainHandler.postDelayed({
+                    preloadIfNeeded(isSubscribed = false, activity = activityRef?.get())
+                }, POST_DISMISS_PRELOAD_DELAY_MS)
                 onDismissed()
             }
         }
@@ -600,8 +809,8 @@ class InterstitialAdController(private val appContext: Context) {
 
 /**
  * Renders an AdMob Banner Ad ONLY for Free users.
- * Always requests the user's production Banner Ad Unit ID first so AdMob records the production request,
- * and automatically falls back to candidate / fallback units if AdMob returns No-Fill (Code 3) or load error.
+ * Binds to Activity context and Lifecycle (resume/pause/destroy), and automatically retries loading
+ * on transient No-Fill (Code 3) or network recovery so the banner doesn't remain blank for the whole session.
  */
 @Composable
 fun AdMobBannerSlot(
@@ -611,65 +820,116 @@ fun AdMobBannerSlot(
     if (isSubscribed) return
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val hostContext = remember(context) { context.findHostActivity() ?: context }
     val candidates = remember { AdMobManager.bannerCandidateUnitIds() }
     val candidateIndexState = remember { androidx.compose.runtime.mutableIntStateOf(0) }
     val activeUnitId = candidates.getOrElse(candidateIndexState.intValue) { AdMobManager.PROD_BANNER_ID }
+    var isBannerLoaded by remember { mutableStateOf(false) }
+    var isRequestInFlight by remember { mutableStateOf(false) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
-    val adView = remember(context, activeUnitId) {
-        AdView(context).apply {
+    val adView = remember(hostContext, activeUnitId) {
+        AdView(hostContext).apply {
             setAdSize(AdSize.BANNER)
             adUnitId = activeUnitId
-            adListener = object : AdListener() {
-                override fun onAdLoaded() {
+        }
+    }
+
+    DisposableEffect(adView, activeUnitId, lifecycleOwner) {
+        val retryRunnable = object : Runnable {
+            override fun run() {
+                if (!isBannerLoaded && !isRequestInFlight) {
+                    isRequestInFlight = true
                     Log.i(
                         AdMobManager.TAG,
-                        "[BannerAd] Loaded successfully | unitId=$activeUnitId | isTestUnit=${AdMobManager.isGoogleTestId(activeUnitId)} | responseId=${responseInfo?.responseId}"
+                        "[BannerAd] Retrying banner request | unitId=$activeUnitId | buildType=${BuildConfig.BUILD_TYPE}"
                     )
-                }
-
-                override fun onAdFailedToLoad(loadError: LoadAdError) {
-                    Log.w(
-                        AdMobManager.TAG,
-                        "[BannerAd] Failed to load | unitId=$activeUnitId | code=${loadError.code} | domain=${loadError.domain} | message=${loadError.message}"
-                    )
-                    val nextIdx = candidateIndexState.intValue + 1
-                    if (nextIdx < candidates.size) {
-                        Log.i(AdMobManager.TAG, "[BannerAd] Retrying with fallback banner unit (${candidates[nextIdx]})")
-                        candidateIndexState.intValue = nextIdx
-                    }
-                }
-
-                override fun onAdImpression() {
-                    Log.i(
-                        AdMobManager.TAG,
-                        "[BannerAd] Impression recorded | unitId=$activeUnitId | isTestUnit=${AdMobManager.isGoogleTestId(activeUnitId)}"
-                    )
-                }
-
-                override fun onAdClicked() {
-                    Log.i(AdMobManager.TAG, "[BannerAd] Clicked | unitId=$activeUnitId")
-                }
-
-                override fun onAdOpened() {
-                    Log.d(AdMobManager.TAG, "[BannerAd] Opened overlay | unitId=$activeUnitId")
-                }
-
-                override fun onAdClosed() {
-                    Log.d(AdMobManager.TAG, "[BannerAd] Closed overlay | unitId=$activeUnitId")
+                    runCatching { adView.loadAd(AdRequest.Builder().build()) }
+                        .onFailure { isRequestInFlight = false }
                 }
             }
-            AdMobManager.initialize(context) {
+        }
+
+        adView.adListener = object : AdListener() {
+            override fun onAdLoaded() {
+                isRequestInFlight = false
+                isBannerLoaded = true
+                mainHandler.removeCallbacks(retryRunnable)
+                Log.i(
+                    AdMobManager.TAG,
+                    "[BannerAd] Loaded successfully | unitId=$activeUnitId | isTestUnit=${AdMobManager.isGoogleTestId(activeUnitId)} | responseId=${adView.responseInfo?.responseId}"
+                )
+            }
+
+            override fun onAdFailedToLoad(loadError: LoadAdError) {
+                isRequestInFlight = false
+                Log.w(
+                    AdMobManager.TAG,
+                    "[BannerAd] Failed to load | unitId=$activeUnitId | code=${loadError.code} | domain=${loadError.domain} | message=${loadError.message}"
+                )
+                val nextIdx = candidateIndexState.intValue + 1
+                if (nextIdx < candidates.size) {
+                    Log.i(AdMobManager.TAG, "[BannerAd] Retrying with fallback banner unit (${candidates[nextIdx]})")
+                    candidateIndexState.intValue = nextIdx
+                } else {
+                    mainHandler.removeCallbacks(retryRunnable)
+                    mainHandler.postDelayed(retryRunnable, 15_000L)
+                }
+            }
+
+            override fun onAdImpression() {
+                Log.i(
+                    AdMobManager.TAG,
+                    "[BannerAd] Impression recorded | unitId=$activeUnitId | isTestUnit=${AdMobManager.isGoogleTestId(activeUnitId)}"
+                )
+            }
+
+            override fun onAdClicked() {
+                Log.i(AdMobManager.TAG, "[BannerAd] Clicked | unitId=$activeUnitId")
+            }
+
+            override fun onAdOpened() {
+                Log.d(AdMobManager.TAG, "[BannerAd] Opened overlay | unitId=$activeUnitId")
+            }
+
+            override fun onAdClosed() {
+                Log.d(AdMobManager.TAG, "[BannerAd] Closed overlay | unitId=$activeUnitId")
+            }
+        }
+
+        AdMobManager.initialize(hostContext) {
+            if (!isBannerLoaded && !isRequestInFlight) {
+                isRequestInFlight = true
                 Log.i(
                     AdMobManager.TAG,
                     "[BannerAd] Requesting ad (${candidateIndexState.intValue + 1}/${candidates.size}) | unitId=$activeUnitId | isTestUnit=${AdMobManager.isGoogleTestId(activeUnitId)} | buildType=${BuildConfig.BUILD_TYPE}"
                 )
-                loadAd(AdRequest.Builder().build())
+                runCatching { adView.loadAd(AdRequest.Builder().build()) }
+                    .onFailure { isRequestInFlight = false }
             }
         }
-    }
 
-    DisposableEffect(adView) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    runCatching { adView.resume() }
+                    if (!isBannerLoaded && !isRequestInFlight) {
+                        mainHandler.removeCallbacks(retryRunnable)
+                        mainHandler.postDelayed(retryRunnable, 500L)
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    runCatching { adView.pause() }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+
         onDispose {
+            mainHandler.removeCallbacks(retryRunnable)
+            lifecycleOwner.lifecycle.removeObserver(observer)
             runCatching { adView.destroy() }
         }
     }
@@ -684,3 +944,4 @@ fun AdMobBannerSlot(
         AndroidView(factory = { adView }, update = { })
     }
 }
+

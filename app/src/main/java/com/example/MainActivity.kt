@@ -431,9 +431,15 @@ private fun AuthenticatedStepKingdomApp(
                 LaunchedEffect(profile.darkModeEnabled) {
                     onDarkModeChanged(profile.darkModeEnabled)
                 }
-                LaunchedEffect(profile.subscriptionActive) {
-                    rewardedAdController.preloadIfNeeded(isSubscribed = profile.subscriptionActive)
-                    interstitialAdController.preloadIfNeeded(isSubscribed = profile.subscriptionActive)
+                LaunchedEffect(profile.subscriptionActive, selectedTab, activity) {
+                    rewardedAdController.preloadIfNeeded(
+                        isSubscribed = profile.subscriptionActive,
+                        activity = activity
+                    )
+                    interstitialAdController.preloadIfNeeded(
+                        isSubscribed = profile.subscriptionActive,
+                        activity = activity
+                    )
                 }
 
                 val territories = (territoriesState as? UiState.Success)?.data.orEmpty()
