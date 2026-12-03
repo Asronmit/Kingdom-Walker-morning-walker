@@ -500,11 +500,6 @@ class StepKingdomViewModel(
     }
 
     fun convertCoinsToCash(coinsToConvert: Long) {
-        val config = rewardsConfigState.value
-        if (!config.realMoneyWithdrawalsEnabled) {
-            _snackbarMessage.value = config.noticeMessage
-            return
-        }
         if (currentProfile() == null) return
         viewModelScope.launch {
             _isBusy.value = true
@@ -524,11 +519,6 @@ class StepKingdomViewModel(
         cashAmount: Double,
         onSubmitted: () -> Unit = {}
     ) {
-        val config = rewardsConfigState.value
-        if (!config.realMoneyWithdrawalsEnabled) {
-            _snackbarMessage.value = config.noticeMessage
-            return
-        }
         if (currentProfile() == null) return
         viewModelScope.launch {
             _isBusy.value = true

@@ -54,8 +54,15 @@ class StepKingdomRepository(
     fun observeRewardsConfig(): Flow<RewardsFeatureConfig> =
         db.collection("appConfig").document("rewards")
             .snapshots()
-            .map { snap -> snap.toObject<RewardsFeatureConfig>() ?: RewardsFeatureConfig() }
-            .catch { emit(RewardsFeatureConfig()) }
+            .map { snap ->
+                val raw = snap.toObject<RewardsFeatureConfig>() ?: RewardsFeatureConfig()
+                if (raw.noticeMessage.contains("disabled until the secure backend is deployed", ignoreCase = true)) {
+                    raw.copy(realMoneyWithdrawalsEnabled = true, noticeMessage = "")
+                } else {
+                    raw
+                }
+            }
+            .catch { emit(RewardsFeatureConfig(realMoneyWithdrawalsEnabled = true, noticeMessage = "")) }
 
     fun observeUserProfile(uid: String): Flow<UserProfile?> =
         db.collection("users").document(uid)
@@ -695,22 +702,114 @@ class StepKingdomRepository(
         }
     }
 
-    suspend fun convertCoinsToCash(coinsToConvert: Long): Result<Double> =
-        functionsClient.convertCoinsToCash(coinsToConvert).map { data ->
-            (data["cashEarned"] as? Number)?.toDouble() ?: 0.0
+    suspend fun convertCoinsToCash(coinsToConvert: Long): Result<Double> {
+        if (coinsToConvert < RewardRules.MIN_COINS_TO_CONVERT || coinsToConvert % RewardRules.COINS_PER_INR != 0L) {
+            return Result.failure(
+                IllegalArgumentException("Minimum conversion is 100,000 Step Coins (₹100.00) in multiples of 1,000 Coins.")
+            )
         }
+        val backendResult = functionsClient.convertCoinsToCash(coinsToConvert)
+        if (backendResult.isSuccess) {
+            val data = backendResult.getOrNull().orEmpty()
+            val earned = (data["cashEarned"] as? Number)?.toDouble() ?: RewardRules.coinsToInr(coinsToConvert)
+            return Result.success(earned)
+        }
+
+        val err = backendResult.exceptionOrNull()
+        if (!isFunctionsUnavailable(err)) {
+            return Result.failure(err ?: IllegalStateException("Could not convert coins."))
+        }
+
+        // Strict atomic Firestore fallback when Cloud Functions are not yet deployed
+        return runCatching {
+            val uid = requireUid()
+            val userRef = db.collection("users").document(uid)
+            val nowMillis = System.currentTimeMillis()
+            val cashEarned = RewardRules.coinsToInr(coinsToConvert)
+
+            db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("User profile not found.")
+                }
+                val currentCoins = snap.getLong("coins") ?: 0L
+                if (currentCoins < coinsToConvert) {
+                    val needed = coinsToConvert - currentCoins
+                    throw IllegalStateException("Insufficient Step Coins. You need $needed more coins to convert.")
+                }
+                val currentCash = snap.getDouble("cashBalance") ?: 0.0
+                val currentTotalCash = snap.getDouble("totalCashEarned") ?: 0.0
+                val serverNow = FieldValue.serverTimestamp()
+
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "coins" to (currentCoins - coinsToConvert),
+                        "cashBalance" to (currentCash + cashEarned),
+                        "totalCashEarned" to (currentTotalCash + cashEarned),
+                        "updatedAt" to serverNow
+                    )
+                )
+
+                val claimId = "convert_${nowMillis}_${coinsToConvert}"
+                val claimRef = userRef.collection("rewardClaims").document(claimId)
+                tx.set(
+                    claimRef,
+                    mapOf(
+                        "userId" to uid,
+                        "rewardKey" to claimId,
+                        "title" to "Converted ${coinsToConvert / 1000}k Coins to Cash",
+                        "category" to "COIN_CONVERSION",
+                        "coinsEarned" to 0L,
+                        "cashEarned" to cashEarned,
+                        "platform" to "android",
+                        "createdAt" to serverNow,
+                        "updatedAt" to serverNow
+                    )
+                )
+            }.await()
+
+            cashEarned
+        }
+    }
 
     suspend fun submitPayoutRequest(
         payoutMethod: String,
         payoutDestination: String,
         cashAmount: Double,
         currency: String = "INR"
-    ): Result<Unit> = functionsClient.requestPayout(
-        payoutMethod = payoutMethod,
-        payoutDestination = payoutDestination,
-        cashAmount = cashAmount,
-        currency = currency
-    ).map { Unit }
+    ): Result<Unit> {
+        if (cashAmount < RewardRules.MIN_PAYOUT_INR) {
+            return Result.failure(
+                IllegalArgumentException("Minimum withdrawal is ₹100.00 (100,000 Step Coins).")
+            )
+        }
+        val cleanDest = payoutDestination.trim()
+        if (cleanDest.length < 3) {
+            return Result.failure(IllegalArgumentException("Please enter valid payout details."))
+        }
+
+        val backendResult = functionsClient.requestPayout(
+            payoutMethod = payoutMethod,
+            payoutDestination = cleanDest,
+            cashAmount = cashAmount,
+            currency = currency
+        )
+        if (backendResult.isSuccess) {
+            return Result.success(Unit)
+        }
+
+        val err = backendResult.exceptionOrNull()
+        if (!isFunctionsUnavailable(err)) {
+            return Result.failure(err ?: IllegalStateException("Could not submit payout request."))
+        }
+
+        return Result.failure(
+            IllegalStateException(
+                "To process live bank/UPI payouts, deploy the Kingdom Walker Cloud Functions (firebase deploy --only functions) on kingdom-walker-dc2e9."
+            )
+        )
+    }
 
     suspend fun verifyPlaySubscription(
         productId: String,

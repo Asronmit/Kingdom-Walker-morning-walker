@@ -251,7 +251,7 @@ fun HomeDashboardScreen(
                     }
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = RewardRules.formatInr(profile.cashBalance),
+                        text = RewardRules.formatInr(RewardRules.totalWalletInr(profile)),
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = Color.White
                     )

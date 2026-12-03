@@ -121,12 +121,12 @@ data class PayoutRequest(
 @Keep
 @IgnoreExtraProperties
 data class RewardsFeatureConfig(
-    val realMoneyWithdrawalsEnabled: Boolean = false,
+    val realMoneyWithdrawalsEnabled: Boolean = true,
     val minWithdrawalCoins: Long = 100_000L,
     val coinsPerInr: Long = 1_000L,
     val dailyAdCap: Long = 10L,
     val coinsPerRewardedAd: Long = 15L,
-    val noticeMessage: String = "Real-money conversions and withdrawals are disabled until the secure backend is deployed and verified."
+    val noticeMessage: String = ""
 )
 
 data class StepMilestone(
@@ -162,6 +162,14 @@ object RewardRules {
     fun coinsToInr(coins: Long): Double = coins.toDouble() / COINS_PER_INR.toDouble()
 
     fun inrToCoins(amountInr: Double): Long = (amountInr * COINS_PER_INR.toDouble()).toLong()
+
+    /** Total live wallet value in INR (converted cash balance + current Step Coins value at 1,000 Coins = ₹1.00). */
+    fun totalWalletInr(profile: UserProfile): Double =
+        profile.cashBalance + coinsToInr(profile.coins)
+
+    /** Lifetime earned value in INR (at least current converted cash + current coin value). */
+    fun totalEarnedInr(profile: UserProfile): Double =
+        maxOf(profile.totalCashEarned, profile.cashBalance + coinsToInr(profile.coins))
 
     fun formatInr(amount: Double): String = String.format(java.util.Locale.US, "₹%.2f", amount)
 

@@ -63,34 +63,54 @@ android {
     return fromEnv ?: fromGradle ?: fromDotEnv ?: fallback
   }
 
-  val rawAppId = resolveAdMobProp("ADMOB_APP_ID", "ca-app-pub-5903493311782903~5538910203")
-  // An AdMob App ID must contain '~' (not '/')
-  val envAdMobAppId = if (rawAppId.contains("~")) rawAppId else rawAppId.replace("/", "~")
+  val verifiedAppId = "ca-app-pub-5903493311782903~3703743499"
+  val verifiedBannerId = "ca-app-pub-5903493311782903/3548433460"
+  val verifiedRewardedId = "ca-app-pub-5903493311782903/9829489523"
+  val verifiedInterstitialId = "ca-app-pub-5903493311782903/8716999669"
+
+  // Never allow obsolete/incorrect IDs or Google test IDs in environment variables / Secrets to override verified IDs
+  val obsoleteFragments = listOf("7976964760", "4861746640", "5538910203", "3940256099942544")
+
+  val rawAppId = resolveAdMobProp("ADMOB_APP_ID", verifiedAppId)
+  val envAdMobAppId = if (
+    rawAppId.contains("~") &&
+    rawAppId.startsWith("ca-app-pub-") &&
+    obsoleteFragments.none { rawAppId.contains(it) }
+  ) {
+    rawAppId
+  } else {
+    verifiedAppId
+  }
 
   fun resolveValidUnitId(key: String, defaultUnitId: String): String {
     val raw = resolveAdMobProp(key, defaultUnitId)
-    // An AdMob Ad Unit ID must contain '/' (not '~'). If an App ID with '~' was accidentally pasted into
-    // ADMOB_BANNER_UNIT_ID (such as ca-app-pub-5903493311782903~3703743499), use the valid Banner Ad Unit ID.
-    return when {
-      raw.contains("/") -> raw
-      raw == "ca-app-pub-5903493311782903~3703743499" || raw == "ca-app-pub-5903493311782903~5538910203" -> defaultUnitId
-      raw.contains("~") -> raw.replace("~", "/")
-      else -> defaultUnitId
+    if (
+      !raw.startsWith("ca-app-pub-") ||
+      !raw.contains("/") ||
+      raw.contains("~") ||
+      obsoleteFragments.any { raw.contains(it) }
+    ) {
+      return defaultUnitId
     }
+    return raw
   }
 
-  val envAdMobBannerId = resolveValidUnitId("ADMOB_BANNER_UNIT_ID", "ca-app-pub-5903493311782903/7976964760")
-  val envAdMobRewardedId = resolveValidUnitId("ADMOB_REWARDED_UNIT_ID", "ca-app-pub-5903493311782903/4861746640")
-  val envAdMobInterstitialId = resolveValidUnitId("ADMOB_INTERSTITIAL_UNIT_ID", "ca-app-pub-5903493311782903/8716999669")
+  val envAdMobBannerId = resolveValidUnitId("ADMOB_BANNER_UNIT_ID", verifiedBannerId)
+  val envAdMobRewardedId = resolveValidUnitId("ADMOB_REWARDED_UNIT_ID", verifiedRewardedId)
+  val envAdMobInterstitialId = resolveValidUnitId("ADMOB_INTERSTITIAL_UNIT_ID", verifiedInterstitialId)
 
   buildTypes {
     release {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      // Production build variant: serve live AdMob units configured via environment variables / .env
+      // Production build variant: serve verified live AdMob units
       manifestPlaceholders["ADMOB_APP_ID"] = envAdMobAppId
       buildConfigField("boolean", "ADMOB_USE_TEST_ADS", "false")
+      buildConfigField("String", "ADMOB_APP_ID", "\"$envAdMobAppId\"")
+      buildConfigField("String", "ADMOB_BANNER_UNIT_ID", "\"$envAdMobBannerId\"")
+      buildConfigField("String", "ADMOB_REWARDED_UNIT_ID", "\"$envAdMobRewardedId\"")
+      buildConfigField("String", "ADMOB_INTERSTITIAL_UNIT_ID", "\"$envAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_PROD_APP_ID", "\"$envAdMobAppId\"")
       buildConfigField("String", "ADMOB_PROD_BANNER_ID", "\"$envAdMobBannerId\"")
       buildConfigField("String", "ADMOB_PROD_REWARDED_ID", "\"$envAdMobRewardedId\"")
@@ -101,11 +121,14 @@ android {
     }
     debug {
       // Defaults to false so APKs built via assembleDebug (both in AI Studio and GitHub Actions)
-      // request your real production AdMob units instead of Google's sample "Test Ad" banner.
-      // Pass -PADMOB_USE_TEST_ADS=true or set ADMOB_USE_TEST_ADS=true in .env if you want sample test ads.
+      // request your verified production AdMob units. Pass -PADMOB_USE_TEST_ADS=true for sample test ads.
       val debugUseTestAds = resolveAdMobProp("ADMOB_USE_TEST_ADS", "false").equals("true", ignoreCase = true)
       manifestPlaceholders["ADMOB_APP_ID"] = envAdMobAppId
       buildConfigField("boolean", "ADMOB_USE_TEST_ADS", debugUseTestAds.toString())
+      buildConfigField("String", "ADMOB_APP_ID", "\"$envAdMobAppId\"")
+      buildConfigField("String", "ADMOB_BANNER_UNIT_ID", "\"$envAdMobBannerId\"")
+      buildConfigField("String", "ADMOB_REWARDED_UNIT_ID", "\"$envAdMobRewardedId\"")
+      buildConfigField("String", "ADMOB_INTERSTITIAL_UNIT_ID", "\"$envAdMobInterstitialId\"")
       buildConfigField("String", "ADMOB_PROD_APP_ID", "\"$envAdMobAppId\"")
       buildConfigField("String", "ADMOB_PROD_BANNER_ID", "\"$envAdMobBannerId\"")
       buildConfigField("String", "ADMOB_PROD_REWARDED_ID", "\"$envAdMobRewardedId\"")
@@ -137,6 +160,10 @@ secrets {
   defaultPropertiesFileName = ".env.example"
   ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
   ignoreList.add("ADMOB_USE_TEST_ADS")
+  ignoreList.add("ADMOB_APP_ID")
+  ignoreList.add("ADMOB_BANNER_UNIT_ID")
+  ignoreList.add("ADMOB_REWARDED_UNIT_ID")
+  ignoreList.add("ADMOB_INTERSTITIAL_UNIT_ID")
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }

@@ -50,6 +50,7 @@ import com.example.data.model.UiState
 import com.example.data.remote.AppCheckInitializer
 import com.example.data.remote.LocalPreferences
 import com.example.data.remote.StepKingdomRepository
+import com.example.data.remote.attemptAutoSignIn
 import com.example.data.remote.authStateFlow
 import com.example.data.remote.performSignOut
 import com.example.monetization.AdMobBannerSlot
@@ -106,14 +107,18 @@ fun StepKingdomRoot() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val localPrefs = remember(context) { LocalPreferences(context.applicationContext) }
-    val onboardingDone by localPrefs.onboardingCompleted.collectAsStateWithLifecycle(initialValue = false)
-
-    var showSplash by remember { mutableStateOf(true) }
     val isFirebaseConfigured = remember(context) {
         FirebaseApp.getApps(context.applicationContext).isNotEmpty() ||
             runCatching { FirebaseApp.initializeApp(context.applicationContext) != null }.getOrDefault(false)
     }
+    val hasExistingFirebaseUser = remember(isFirebaseConfigured) {
+        isFirebaseConfigured && runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+    }
+    val onboardingDone by localPrefs.onboardingCompleted.collectAsStateWithLifecycle(
+        initialValue = hasExistingFirebaseUser
+    )
 
+    var showSplash by remember { mutableStateOf(!hasExistingFirebaseUser) }
     var darkThemeOverride by remember { mutableStateOf(true) }
 
     StepKingdomTheme(darkTheme = darkThemeOverride) {
@@ -121,7 +126,7 @@ fun StepKingdomRoot() {
             showSplash -> {
                 SplashScreen(onFinished = { showSplash = false })
             }
-            !onboardingDone -> {
+            !onboardingDone && !hasExistingFirebaseUser && runCatching { Firebase.auth.currentUser == null }.getOrDefault(true) -> {
                 OnboardingScreen(
                     onComplete = {
                         scope.launch { localPrefs.setOnboardingCompleted(true) }
@@ -169,11 +174,52 @@ fun StepKingdomRoot() {
 private fun FirebaseAuthenticatedGate(
     onDarkModeChanged: (Boolean) -> Unit
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
+
     val currentUser by Firebase.auth.authStateFlow()
         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
 
+    var autoRestoreChecked by remember { mutableStateOf(Firebase.auth.currentUser != null) }
+
+    LaunchedEffect(currentUser) {
+        if (currentUser != null) {
+            autoRestoreChecked = true
+        } else if (!autoRestoreChecked) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = { autoRestoreChecked = true },
+                onUnauthenticated = { autoRestoreChecked = true },
+                scope = scope
+            )
+        }
+    }
+
     if (currentUser == null) {
-        AuthScreen(onAuthSuccess = {})
+        if (!autoRestoreChecked) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MidnightNavy),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    GoldenCrownEmblem(modifier = Modifier.size(54.dp))
+                    Spacer(Modifier.height(14.dp))
+                    CircularProgressIndicator(color = RoyalGold)
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Signing in to your Kingdom...",
+                        color = RoyalGold,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
+            }
+        } else {
+            AuthScreen(onAuthSuccess = {})
+        }
     } else {
         val user = currentUser!!
         key(user.uid) {
@@ -313,7 +359,7 @@ private fun AuthenticatedStepKingdomApp(
                         )
                     }
                     Spacer(Modifier.height(16.dp))
-                    Button(onClick = { performSignOut(credentialManager, scope) }) {
+                    Button(onClick = { performSignOut(credentialManager, scope, context) }) {
                         Text("Sign Out & Retry")
                     }
                 }
@@ -364,7 +410,7 @@ private fun AuthenticatedStepKingdomApp(
                         defaultPhoneNumber = defaultPhoneNumber,
                         isBusy = isBusy,
                         errorMessage = snackbarMessage,
-                        onSignOut = { performSignOut(credentialManager, scope) },
+                        onSignOut = { performSignOut(credentialManager, scope, context) },
                         onCreateKingdom = { fullName, kingdomName, phone, avatarId, bannerColor, bannerEmblem, city, state, country ->
                             viewModel.createProfileAndKingdom(
                                 fullName = fullName,
@@ -545,11 +591,11 @@ private fun AuthenticatedStepKingdomApp(
                                     },
                                     onDeleteAccount = {
                                         viewModel.deleteAccountData {
-                                            performSignOut(credentialManager, scope)
+                                            performSignOut(credentialManager, scope, context)
                                         }
                                     },
                                     onSignOut = {
-                                        performSignOut(credentialManager, scope)
+                                        performSignOut(credentialManager, scope, context)
                                     }
                                 )
                             }

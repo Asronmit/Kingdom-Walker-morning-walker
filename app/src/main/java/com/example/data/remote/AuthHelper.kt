@@ -70,33 +70,80 @@ fun attemptAutoSignIn(
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ) {
+    val appCtx = context.applicationContext
+    val localPrefs = LocalPreferences(appCtx)
+
     if (Firebase.auth.currentUser != null) {
+        scope.launch {
+            runCatching { localPrefs.setOnboardingCompleted(true) }
+        }
         onAuthSuccess()
         return
     }
-    val clientId = resolveDefaultWebClientId(context) ?: run {
-        onUnauthenticated()
-        return
-    }
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(true)
-        .build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(googleIdOption)
-        .build()
+
     scope.launch {
         try {
+            // Brief check in case FirebaseAuth is finishing cold-start restoration from disk
+            if (Firebase.auth.currentUser != null) {
+                runCatching { localPrefs.setOnboardingCompleted(true) }
+                onAuthSuccess()
+                return@launch
+            }
+
+            val savedSession = runCatching { localPrefs.getSavedAuthSessionOnce() }.getOrNull()
+
+            // 1. If the user previously logged in on this device with Email & Password and hasn't signed out,
+            // automatically sign them back in without asking them to log in again.
+            if (savedSession != null &&
+                savedSession.autoLoginEnabled &&
+                savedSession.email.isNotBlank() &&
+                savedSession.password.length >= 6
+            ) {
+                try {
+                    withContext(NonCancellable) {
+                        Firebase.auth.signInWithEmailAndPassword(
+                            savedSession.email.trim(),
+                            savedSession.password
+                        ).await()
+                    }
+                    onAuthSuccess()
+                    return@launch
+                } catch (e: Exception) {
+                    Log.w("Auth", "Silent email auto-sign-in failed: ${e.message}")
+                }
+            }
+
+            // 2. If user explicitly signed out (autoLoginEnabled == false and authMethod is blank after sign-out),
+            // do not force silent Google sign-in until they tap a login button.
+            if (savedSession != null && !savedSession.autoLoginEnabled) {
+                onUnauthenticated()
+                return@launch
+            }
+
+            // 3. Silent Google CredentialManager auto-sign-in for authorized Google accounts on device
+            val clientId = resolveDefaultWebClientId(context) ?: run {
+                onUnauthenticated()
+                return@launch
+            }
             val activityContext = context as? Activity ?: run {
                 onUnauthenticated()
                 return@launch
             }
+            val googleIdOption = GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(true)
+                .setServerClientId(clientId)
+                .setAutoSelectEnabled(true)
+                .build()
+            val request = GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOption)
+                .build()
             val cred = credentialManager.getCredential(activityContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                val token = googleCred.idToken
                 withContext(NonCancellable) {
                     Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                    runCatching { localPrefs.saveGoogleAuthSession(googleCred.id) }
                 }
                 onAuthSuccess()
             } else {
@@ -120,6 +167,7 @@ fun onGoogleSignInClicked(
     onNoDeviceAccount: () -> Unit = {},
     onSha1Mismatch: (String?) -> Unit = {}
 ) {
+    val localPrefs = LocalPreferences(context.applicationContext)
     val clientId = resolveDefaultWebClientId(context) ?: run {
         onAuthError("Google Sign-In configuration missing: add kingdom-walker-dc2e9 google-services.json with a Web OAuth client.")
         return
@@ -134,9 +182,11 @@ fun onGoogleSignInClicked(
                 ?: throw IllegalStateException("Activity context required for Google Sign-In")
             val cred = credentialManager.getCredential(activityContext, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                val token = googleCred.idToken
                 withContext(NonCancellable) {
                     Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                    runCatching { localPrefs.saveGoogleAuthSession(googleCred.id) }
                 }
                 onAuthSuccess()
             } else {
@@ -161,9 +211,11 @@ fun onGoogleSignInClicked(
                         .build()
                     val cred = credentialManager.getCredential(activityContext, fallbackRequest).credential
                     if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                        val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                        val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                        val token = googleCred.idToken
                         withContext(NonCancellable) {
                             Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                            runCatching { localPrefs.saveGoogleAuthSession(googleCred.id) }
                         }
                         onAuthSuccess()
                         return@launch
@@ -233,12 +285,16 @@ fun startGoogleBrowserSignIn(
         onAuthError("Unable to open browser sign-in from this screen.")
         return
     }
+    val localPrefs = LocalPreferences(context.applicationContext)
     val provider = OAuthProvider.newBuilder("google.com")
         .addCustomParameter("prompt", "select_account")
         .build()
     val pending = Firebase.auth.pendingAuthResult
     val task = pending ?: Firebase.auth.startActivityForSignInWithProvider(activity, provider)
-    task.addOnSuccessListener {
+    task.addOnSuccessListener { result ->
+        kotlinx.coroutines.MainScope().launch {
+            runCatching { localPrefs.saveGoogleAuthSession(result?.user?.email) }
+        }
         onAuthSuccess()
     }.addOnFailureListener { e ->
         val raw = e.localizedMessage.orEmpty()
@@ -347,6 +403,7 @@ private fun mapEmailAuthError(e: Exception, isRegister: Boolean): String {
 }
 
 fun signInWithEmail(
+    context: Context,
     email: String,
     password: String,
     scope: CoroutineScope,
@@ -362,10 +419,12 @@ fun signInWithEmail(
         onAuthError("Password must be at least 6 characters.")
         return
     }
+    val localPrefs = LocalPreferences(context.applicationContext)
     scope.launch {
         try {
             withContext(NonCancellable) {
                 Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+                runCatching { localPrefs.saveEmailAuthSession(cleanEmail, password) }
             }
             onAuthSuccess()
         } catch (e: CancellationException) {
@@ -377,6 +436,7 @@ fun signInWithEmail(
 }
 
 fun registerWithEmail(
+    context: Context,
     fullName: String,
     email: String,
     password: String,
@@ -398,6 +458,7 @@ fun registerWithEmail(
         onAuthError("Password must be at least 6 characters.")
         return
     }
+    val localPrefs = LocalPreferences(context.applicationContext)
     scope.launch {
         try {
             withContext(NonCancellable) {
@@ -409,6 +470,7 @@ fun registerWithEmail(
                 }.onFailure { err ->
                     Log.w("Auth", "Could not set displayName after email signup: ${err.message}")
                 }
+                runCatching { localPrefs.saveEmailAuthSession(cleanEmail, password) }
             }
             onAuthSuccess()
         } catch (e: CancellationException) {
@@ -473,6 +535,7 @@ fun startPhoneOtpVerification(
             Log.d("Auth", "Phone OTP auto-verified")
             scope.launch {
                 signInWithPhoneCredential(
+                    context = context,
                     credential = credential,
                     pendingDisplayName = pendingDisplayName,
                     onAuthSuccess = onAuthSuccess,
@@ -524,6 +587,7 @@ fun startPhoneOtpVerification(
 }
 
 fun verifyPhoneOtpCode(
+    context: Context,
     verificationId: String,
     smsCode: String,
     pendingDisplayName: String?,
@@ -539,6 +603,7 @@ fun verifyPhoneOtpCode(
     scope.launch {
         val credential = PhoneAuthProvider.getCredential(verificationId, cleanCode)
         signInWithPhoneCredential(
+            context = context,
             credential = credential,
             pendingDisplayName = pendingDisplayName,
             onAuthSuccess = onAuthSuccess,
@@ -548,11 +613,13 @@ fun verifyPhoneOtpCode(
 }
 
 private suspend fun signInWithPhoneCredential(
+    context: Context,
     credential: PhoneAuthCredential,
     pendingDisplayName: String?,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit
 ) {
+    val localPrefs = LocalPreferences(context.applicationContext)
     try {
         val result = Firebase.auth.signInWithCredential(credential).await()
         val cleanName = pendingDisplayName?.trim().orEmpty()
@@ -565,6 +632,7 @@ private suspend fun signInWithPhoneCredential(
                 Log.w("Auth", "Could not update displayName on phone user: ${e.message}")
             }
         }
+        runCatching { localPrefs.savePhoneAuthSession() }
         onAuthSuccess()
     } catch (e: CancellationException) {
         throw e
@@ -580,11 +648,15 @@ private suspend fun signInWithPhoneCredential(
 fun performSignOut(
     credentialManager: CredentialManager,
     scope: CoroutineScope,
+    context: Context? = null,
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
             try {
+                if (context != null) {
+                    runCatching { LocalPreferences(context.applicationContext).clearSavedAuthSession() }
+                }
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")

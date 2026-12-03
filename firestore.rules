@@ -302,6 +302,36 @@ service cloud.firestore {
              isValidTimestamp(incoming().updatedAt);
     }
 
+    function isValidCoinConversionUpdate() {
+      let prevCoins = existing().get('coins', 0);
+      let nextCoins = incoming().coins;
+      let deducted = prevCoins - nextCoins;
+      let addedCash = deducted / 1000;
+      return nextCoins is int &&
+             nextCoins >= 0 &&
+             deducted in [100000, 200000, 500000] &&
+             (incoming().cashBalance is int || incoming().cashBalance is float) &&
+             incoming().cashBalance == existing().get('cashBalance', 0) + addedCash &&
+             (incoming().totalCashEarned is int || incoming().totalCashEarned is float) &&
+             incoming().totalCashEarned == existing().get('totalCashEarned', 0) + addedCash &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function isValidCoinConversionClaim(userId, claimId) {
+      return claimId.matches('^convert_[0-9]+_(100000|200000|500000)$') &&
+             incoming().keys().hasAll(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
+             incoming().keys().hasOnly(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
+             incoming().userId == userId &&
+             incoming().rewardKey == claimId &&
+             incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80 &&
+             incoming().category == 'COIN_CONVERSION' &&
+             incoming().coinsEarned == 0 &&
+             incoming().cashEarned in [100, 200, 500, 100.0, 200.0, 500.0] &&
+             incoming().platform in ['android', 'ios'] &&
+             isValidTimestamp(incoming().createdAt) &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
     function isAllowedUserUpdate(changed) {
       return (changed.hasOnly([
                'fullName', 'kingdomName', 'avatarId', 'bannerColor', 'bannerEmblem',
@@ -317,14 +347,17 @@ service cloud.firestore {
              ]) && changed.hasAll(['coins', 'lastDailyRewardEpochDay', 'updatedAt']) && isValidDailyCheckInUpdate()) ||
              (changed.hasOnly([
                'coins', 'xp', 'level', 'claimedMilestoneKeys', 'updatedAt'
-             ]) && changed.hasAll(['coins', 'claimedMilestoneKeys', 'updatedAt']) && isValidStepMilestoneUpdate());
+             ]) && changed.hasAll(['coins', 'claimedMilestoneKeys', 'updatedAt']) && isValidStepMilestoneUpdate()) ||
+             (changed.hasOnly([
+               'coins', 'cashBalance', 'totalCashEarned', 'updatedAt'
+             ]) && changed.hasAll(['coins', 'cashBalance', 'totalCashEarned', 'updatedAt']) && isValidCoinConversionUpdate());
     }
 
     // =========================================================================
     // 1. PRIVATE USER PROFILES & SUBCOLLECTIONS (OWNER + ADMIN ONLY)
-    // Clients CANNOT modify cashBalance, totalCashEarned, verified steps,
+    // Clients CANNOT arbitrarily modify cashBalance, totalCashEarned, verified steps,
     // or subscriptionActive/Tier/Plan.
-    // Daily Check-In, Step Milestones, and Rewarded Ads are strictly bounded.
+    // Daily Check-In, Step Milestones, Rewarded Ads, and 100k+ Coin Conversions are strictly bounded.
     // =========================================================================
     match /users/{userId} {
       allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
@@ -350,7 +383,7 @@ service cloud.firestore {
                        isValidUserIdentityAndCosmetics(incoming()) &&
                        isZeroInitializedUserProfile(incoming());
 
-      // Client updates: cosmetic/preferences OR strictly bounded ad / daily check-in / step milestone credits
+      // Client updates: cosmetic/preferences OR strictly bounded ad / daily check-in / step milestone / 100k+ coin conversion credits
       allow update: if isOwner(userId) &&
                        request.resource.data.userId == resource.data.userId &&
                        request.resource.data.createdAt == resource.data.createdAt &&
@@ -358,14 +391,15 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      // Immutable Reward Claim Ledger — strictly bounded audit logs for ads, daily check-in, and step milestones
+      // Immutable Reward Claim Ledger — strictly bounded audit logs for ads, daily check-in, step milestones, and coin conversions
       match /rewardClaims/{claimId} {
         allow get: if (isOwner(userId) || isAdmin()) && isValidId(claimId);
         allow list: if isOwner(userId) || isAdmin();
         allow create: if isOwner(userId) && isValidId(claimId) && (
                           isValidRewardedAdClaim(userId, claimId) ||
                           isValidDailyCheckInClaim(userId, claimId) ||
-                          isValidStepMilestoneClaim(userId, claimId)
+                          isValidStepMilestoneClaim(userId, claimId) ||
+                          isValidCoinConversionClaim(userId, claimId)
                         );
         allow update, delete: if false;
       }

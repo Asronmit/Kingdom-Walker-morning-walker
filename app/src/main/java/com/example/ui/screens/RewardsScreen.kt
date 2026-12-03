@@ -105,7 +105,10 @@ fun RewardsScreen(
 
     val adsWatchedToday = RewardRules.effectiveAdsWatchedToday(profile, todayEpoch)
     val adsRemainingToday = (RewardRules.MAX_DAILY_REWARDED_ADS - adsWatchedToday).coerceAtLeast(0)
-    val goalProgress = (profile.coins.toFloat() / RewardRules.MIN_WITHDRAWAL_COINS.toFloat()).coerceIn(0f, 1f)
+    val effectiveTotalCoinsForGoal = profile.coins + RewardRules.inrToCoins(profile.cashBalance)
+    val goalProgress = (effectiveTotalCoinsForGoal.toFloat() / RewardRules.MIN_WITHDRAWAL_COINS.toFloat()).coerceIn(0f, 1f)
+    val liveWalletInr = RewardRules.totalWalletInr(profile)
+    val totalEarnedInr = RewardRules.totalEarnedInr(profile)
 
     var showConvertDialog by remember { mutableStateOf(false) }
     var showWithdrawDialog by remember { mutableStateOf(false) }
@@ -177,12 +180,16 @@ fun RewardsScreen(
                             color = RoyalGold
                         )
                         Text(
-                            text = RewardRules.formatInr(profile.cashBalance),
+                            text = RewardRules.formatInr(liveWalletInr),
                             style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.ExtraBold),
                             color = Color.White
                         )
                         Text(
-                            text = "Total earned: ${RewardRules.formatInr(profile.totalCashEarned)}",
+                            text = if (profile.cashBalance > 0.0) {
+                                "Withdrawable Cash: ${RewardRules.formatInr(profile.cashBalance)} • Total earned: ${RewardRules.formatInr(totalEarnedInr)}"
+                            } else {
+                                "Total earned: ${RewardRules.formatInr(totalEarnedInr)}"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = EmeraldSuccess
                         )
@@ -243,7 +250,7 @@ fun RewardsScreen(
                         .fillMaxWidth()
                         .height(6.dp)
                         .clip(RoundedCornerShape(4.dp)),
-                    color = if (profile.coins >= RewardRules.MIN_WITHDRAWAL_COINS) EmeraldSuccess else RoyalGold,
+                    color = if (effectiveTotalCoinsForGoal >= RewardRules.MIN_WITHDRAWAL_COINS) EmeraldSuccess else RoyalGold,
                     trackColor = Color(0xFF1A2942)
                 )
                 Spacer(Modifier.height(6.dp))
@@ -254,7 +261,7 @@ fun RewardsScreen(
                 )
 
                 Spacer(Modifier.height(14.dp))
-                if (!rewardsConfig.realMoneyWithdrawalsEnabled) {
+                if (!rewardsConfig.realMoneyWithdrawalsEnabled && rewardsConfig.noticeMessage.isNotBlank()) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = RoyalGold.copy(alpha = 0.12f),
@@ -278,12 +285,9 @@ fun RewardsScreen(
                 ) {
                     OutlinedButton(
                         onClick = { showConvertDialog = true },
-                        enabled = !isBusy && rewardsConfig.realMoneyWithdrawalsEnabled,
+                        enabled = !isBusy,
                         shape = RoundedCornerShape(24.dp),
-                        border = BorderStroke(
-                            1.dp,
-                            if (rewardsConfig.realMoneyWithdrawalsEnabled) NeonCyan.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.2f)
-                        ),
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.7f)),
                         contentPadding = PaddingValues(vertical = 12.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -297,7 +301,7 @@ fun RewardsScreen(
                     RoyalGoldButton(
                         text = "Withdraw",
                         icon = Icons.Filled.AccountBalanceWallet,
-                        enabled = !isBusy && rewardsConfig.realMoneyWithdrawalsEnabled,
+                        enabled = !isBusy,
                         onClick = { showWithdrawDialog = true },
                         modifier = Modifier.weight(1f),
                         testTag = "open_withdraw_cash_btn"
@@ -821,6 +825,7 @@ fun RewardsScreen(
     if (showWithdrawDialog) {
         WithdrawCashDialog(
             cashBalance = profile.cashBalance,
+            availableCoins = profile.coins,
             onDismiss = { showWithdrawDialog = false },
             onSubmit = { method, dest, amount ->
                 onRequestPayout(method, dest, amount) {
@@ -848,7 +853,7 @@ private fun ConvertCoinsDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Available: ${numFormat.format(availableCoins)} Coins (1,000 Coins = ₹1.00)",
+                    text = "Available: ${numFormat.format(availableCoins)} Coins (≈ ${RewardRules.formatInr(RewardRules.coinsToInr(availableCoins))})",
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.85f)
                 )
@@ -879,9 +884,9 @@ private fun ConvertCoinsDialog(
                 if (availableCoins < RewardRules.MIN_COINS_TO_CONVERT) {
                     val needed = RewardRules.MIN_COINS_TO_CONVERT - availableCoins
                     Text(
-                        text = "Minimum conversion is 100,000 Step Coins (₹100.00). You need ${numFormat.format(needed)} more coins.",
+                        text = "Minimum conversion is 100,000 Step Coins (₹100.00). Walk or watch rewarded ads to earn ${numFormat.format(needed)} more coins.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = DangerCrimson
+                        color = RoyalGold
                     )
                 } else {
                     Text(
@@ -911,14 +916,23 @@ private fun ConvertCoinsDialog(
 @Composable
 private fun WithdrawCashDialog(
     cashBalance: Double,
+    availableCoins: Long,
     onDismiss: () -> Unit,
     onSubmit: (method: String, destination: String, amount: Double) -> Unit
 ) {
+    val numFormat = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    val totalAvailableInr = cashBalance + (availableCoins / 1000L).toDouble()
     val methods = listOf("UPI", "PAYPAL", "BANK", "GIFT_CARD")
     var selectedMethod by remember { mutableStateOf("UPI") }
     var destination by remember { mutableStateOf("") }
     var amountText by remember {
-        mutableStateOf(if (cashBalance >= RewardRules.MIN_PAYOUT_INR) String.format(Locale.US, "%.0f", cashBalance) else "100")
+        mutableStateOf(
+            if (totalAvailableInr >= RewardRules.MIN_PAYOUT_INR) {
+                String.format(Locale.US, "%.0f", totalAvailableInr)
+            } else {
+                "100"
+            }
+        )
     }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -945,7 +959,7 @@ private fun WithdrawCashDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Wallet: ${RewardRules.formatInr(cashBalance)} • Min. 100,000 Coins (₹100.00)",
+                    text = "Wallet Value: ${RewardRules.formatInr(cashBalance + RewardRules.coinsToInr(availableCoins))} (${numFormat.format(availableCoins)} Coins) • Min. ₹100.00",
                     style = MaterialTheme.typography.bodySmall,
                     color = EmeraldSuccess
                 )
@@ -1007,7 +1021,11 @@ private fun WithdrawCashDialog(
                     when {
                         destination.trim().length < 3 -> errorText = "Please enter valid payout details."
                         amount < RewardRules.MIN_PAYOUT_INR -> errorText = "Minimum withdrawal is 100,000 Coins (₹100.00)."
-                        amount > cashBalance + 0.001 -> errorText = "Insufficient wallet balance. Convert 100,000 Coins first."
+                        amount > totalAvailableInr + 0.001 -> {
+                            val totalCoins = availableCoins + RewardRules.inrToCoins(cashBalance)
+                            val needed = (RewardRules.MIN_WITHDRAWAL_COINS - totalCoins).coerceAtLeast(1L)
+                            errorText = "You need ${numFormat.format(needed)} more Step Coins to reach the ₹100.00 withdrawal minimum."
+                        }
                         else -> onSubmit(selectedMethod, destination.trim(), amount)
                     }
                 },

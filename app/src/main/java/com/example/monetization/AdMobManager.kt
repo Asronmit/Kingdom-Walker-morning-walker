@@ -66,10 +66,17 @@ object AdMobManager {
     const val TEST_INTERSTITIAL_ID = "ca-app-pub-3940256099942544/1033173712"
 
     // Your verified production AdMob IDs
-    const val PROD_APP_ID = "ca-app-pub-5903493311782903~5538910203"
-    const val PROD_BANNER_ID = "ca-app-pub-5903493311782903/7976964760"
-    const val PROD_REWARDED_ID = "ca-app-pub-5903493311782903/4861746640"
+    const val PROD_APP_ID = "ca-app-pub-5903493311782903~3703743499"
+    const val PROD_BANNER_ID = "ca-app-pub-5903493311782903/3548433460"
+    const val PROD_REWARDED_ID = "ca-app-pub-5903493311782903/9829489523"
     const val PROD_INTERSTITIAL_ID = "ca-app-pub-5903493311782903/8716999669"
+
+    // Obsolete / mismatched unit fragments that must never override the verified AdMob IDs
+    private val OBSOLETE_ID_FRAGMENTS = listOf(
+        "7976964760", // Obsolete Banner Ad Unit ID
+        "4861746640", // Interstitial unit previously misassigned to Rewarded
+        "5538910203"  // Obsolete App ID suffix
+    )
 
     private val initializing = AtomicBoolean(false)
     private val initialized = AtomicBoolean(false)
@@ -80,19 +87,30 @@ object AdMobManager {
     val useTestAds: Boolean
         get() = BuildConfig.ADMOB_USE_TEST_ADS
 
+    fun isObsoleteId(id: String): Boolean {
+        val trimmed = id.trim()
+        return OBSOLETE_ID_FRAGMENTS.any { fragment -> trimmed.contains(fragment) }
+    }
+
     /** Active AdMob App ID configured via environment variables / BuildConfig / AndroidManifest. */
     val configuredAppId: String
-        get() = BuildConfig.ADMOB_PROD_APP_ID.trim().takeIf { it.isNotBlank() && it.contains("~") }
-            ?: BuildConfig.ADMOB_APP_ID.trim().takeIf { it.isNotBlank() && it.contains("~") }
+        get() = BuildConfig.ADMOB_PROD_APP_ID.trim()
+            .takeIf { it.isNotBlank() && it.contains("~") && !isGoogleTestId(it) && !isObsoleteId(it) }
+            ?: BuildConfig.ADMOB_APP_ID.trim()
+                .takeIf { it.isNotBlank() && it.contains("~") && !isGoogleTestId(it) && !isObsoleteId(it) }
             ?: PROD_APP_ID
 
     private fun isValidAdUnitId(id: String): Boolean =
-        id.isNotBlank() && id.startsWith("ca-app-pub-") && id.contains("/") && !id.contains("~")
+        id.isNotBlank() &&
+            id.startsWith("ca-app-pub-") &&
+            id.contains("/") &&
+            !id.contains("~") &&
+            !isObsoleteId(id)
 
     /**
      * Active Banner Ad Unit ID:
      * - Test mode -> Google official test banner (`ca-app-pub-3940256099942544/6300978111`)
-     * - Production mode -> Environment / `.env` `ADMOB_BANNER_UNIT_ID` (defaults to `ca-app-pub-5903493311782903/7976964760`)
+     * - Production mode -> Verified Banner Ad Unit ID (`ca-app-pub-5903493311782903/3548433460`)
      */
     val bannerUnitId: String
         get() {
@@ -109,7 +127,7 @@ object AdMobManager {
     /**
      * Active Rewarded Ad Unit ID:
      * - Test mode -> Google official test rewarded (`ca-app-pub-3940256099942544/5224354917`)
-     * - Production mode -> Environment / `.env` `ADMOB_REWARDED_UNIT_ID` (defaults to `ca-app-pub-5903493311782903/4861746640`)
+     * - Production mode -> Verified Rewarded Ad Unit ID (`ca-app-pub-5903493311782903/9829489523`)
      */
     val rewardedUnitId: String
         get() {
@@ -126,7 +144,7 @@ object AdMobManager {
     /**
      * Active Interstitial Ad Unit ID:
      * - Test mode -> Google official test interstitial (`ca-app-pub-3940256099942544/1033173712`)
-     * - Production mode -> Environment / `.env` `ADMOB_INTERSTITIAL_UNIT_ID` (defaults to `ca-app-pub-5903493311782903/8716999669`)
+     * - Production mode -> Verified Interstitial Ad Unit ID (`ca-app-pub-5903493311782903/8716999669`)
      */
     val interstitialUnitId: String
         get() {
@@ -145,48 +163,50 @@ object AdMobManager {
 
     /**
      * Ordered candidate Banner Ad Unit IDs to try:
-     * 1. In production mode: tries your configured production Banner Unit IDs first
-     *    (`ca-app-pub-5903493311782903/7976964760` and `ca-app-pub-5903493311782903/3703743499`),
-     *    then falls back to `TEST_BANNER_ID` only if AdMob returns No-Fill / Load Error.
-     * 2. In explicit test mode: uses `TEST_BANNER_ID`.
+     * In production mode (`useTestAds == false`), ONLY uses your verified production Banner Unit ID
+     * (`ca-app-pub-5903493311782903/3548433460`) and NEVER falls back to Google's sample test ad unit.
      */
     fun bannerCandidateUnitIds(): List<String> {
         if (useTestAds) return listOf(TEST_BANNER_ID)
-        val rawEnv = BuildConfig.ADMOB_BANNER_UNIT_ID.trim()
-        val normalizedFromTilde = if (rawEnv.startsWith("ca-app-pub-") && rawEnv.contains("~")) {
-            rawEnv.replace("~", "/")
-        } else ""
         return listOf(
             bannerUnitId,
-            PROD_BANNER_ID,
-            normalizedFromTilde,
-            "ca-app-pub-5903493311782903/3703743499",
-            TEST_BANNER_ID
+            PROD_BANNER_ID
         ).map { it.trim() }
-            .filter { it.isNotBlank() && it.contains("/") }
+            .filter { isValidAdUnitId(it) && !isGoogleTestId(it) }
             .distinct()
+            .ifEmpty { listOf(PROD_BANNER_ID) }
     }
 
+    /**
+     * Ordered candidate Rewarded Ad Unit IDs to try:
+     * In production mode (`useTestAds == false`), ONLY uses your verified production Rewarded Unit ID
+     * (`ca-app-pub-5903493311782903/9829489523`) and NEVER falls back to Google's sample test unit.
+     */
     fun rewardedCandidateUnitIds(): List<String> {
         if (useTestAds) return listOf(TEST_REWARDED_ID)
         return listOf(
             rewardedUnitId,
-            PROD_REWARDED_ID,
-            TEST_REWARDED_ID
+            PROD_REWARDED_ID
         ).map { it.trim() }
-            .filter { it.isNotBlank() && it.contains("/") }
+            .filter { isValidAdUnitId(it) && !isGoogleTestId(it) }
             .distinct()
+            .ifEmpty { listOf(PROD_REWARDED_ID) }
     }
 
+    /**
+     * Ordered candidate Interstitial Ad Unit IDs to try:
+     * In production mode (`useTestAds == false`), ONLY uses your verified production Interstitial Unit ID
+     * (`ca-app-pub-5903493311782903/8716999669`) and NEVER falls back to Google's sample test unit.
+     */
     fun interstitialCandidateUnitIds(): List<String> {
         if (useTestAds) return listOf(TEST_INTERSTITIAL_ID)
         return listOf(
             interstitialUnitId,
-            PROD_INTERSTITIAL_ID,
-            TEST_INTERSTITIAL_ID
+            PROD_INTERSTITIAL_ID
         ).map { it.trim() }
-            .filter { it.isNotBlank() && it.contains("/") }
+            .filter { isValidAdUnitId(it) && !isGoogleTestId(it) }
             .distinct()
+            .ifEmpty { listOf(PROD_INTERSTITIAL_ID) }
     }
 
     /**
@@ -209,11 +229,12 @@ object AdMobManager {
         val appCtx = context.applicationContext
         runCatching {
             val manifestAppId = readManifestAdMobAppId(appCtx)
-            val modeLabel = if (useTestAds) "TEST_ADS" else "PRODUCTION_ADS_WITH_FALLBACK"
+            val modeLabel = if (useTestAds) "TEST_ADS" else "PRODUCTION_ADS"
             Log.i(
                 TAG,
                 "Initializing Google Mobile Ads SDK | Variant=${BuildConfig.BUILD_TYPE} ($modeLabel) | " +
-                    "ManifestAppId=$manifestAppId | BannerUnit=$bannerUnitId | RewardedUnit=$rewardedUnitId | InterstitialUnit=$interstitialUnitId"
+                    "ManifestAppId=$manifestAppId | ConfiguredAppId=$configuredAppId | " +
+                    "BannerUnit=$bannerUnitId | RewardedUnit=$rewardedUnitId | InterstitialUnit=$interstitialUnitId"
             )
 
             val reqConfigBuilder = RequestConfiguration.Builder()

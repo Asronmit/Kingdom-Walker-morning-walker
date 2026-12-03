@@ -108,7 +108,7 @@ import com.example.ui.theme.TerritoryRed
 import com.google.firebase.auth.PhoneAuthProvider
 import kotlinx.coroutines.delay
 
-private enum class AuthMethodMode { GOOGLE, EMAIL, PHONE_OTP }
+private enum class AuthMethodMode { EMAIL, PHONE_OTP }
 private enum class AuthTabMode { LOGIN, REGISTER }
 
 private data class CountryDialCode(val flag: String, val code: String, val label: String)
@@ -131,6 +131,7 @@ fun AuthScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val localPrefs = remember(context) { com.example.data.remote.LocalPreferences(context.applicationContext) }
 
     var authMethod by remember { mutableStateOf(AuthMethodMode.EMAIL) }
     var authTab by remember { mutableStateOf(AuthTabMode.LOGIN) }
@@ -157,7 +158,11 @@ fun AuthScreen(
     var sha1MismatchValue by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        delay(250L)
+        val saved = runCatching { localPrefs.getSavedAuthSessionOnce() }.getOrNull()
+        if (saved != null && saved.email.isNotBlank() && emailInput.isBlank()) {
+            emailInput = saved.email
+        }
+        delay(150L)
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
@@ -255,7 +260,7 @@ fun AuthScreen(
                     .padding(horizontal = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Clean 3-tab Sign-In Switcher (Google | Email | Phone)
+                // Top 2-tab Sign-In Method Switcher (Email | Phone)
                 Surface(
                     shape = RoundedCornerShape(28.dp),
                     color = Color(0xFF0E1B31),
@@ -265,18 +270,6 @@ fun AuthScreen(
                         .padding(bottom = 18.dp)
                 ) {
                     Row(modifier = Modifier.padding(4.dp)) {
-                        AuthModePill(
-                            label = "Google",
-                            selected = authMethod == AuthMethodMode.GOOGLE,
-                            onClick = {
-                                authMethod = AuthMethodMode.GOOGLE
-                                errorMessage = null
-                                statusMessage = null
-                                sha1MismatchValue = null
-                            },
-                            modifier = Modifier.weight(1f),
-                            testTag = "auth_tab_google"
-                        )
                         AuthModePill(
                             label = "Email",
                             selected = authMethod == AuthMethodMode.EMAIL,
@@ -310,97 +303,7 @@ fun AuthScreen(
                     cornerRadius = 22.dp,
                     contentPadding = PaddingValues(22.dp)
                 ) {
-                    if (authMethod == AuthMethodMode.GOOGLE) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "Welcome Back",
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = Color.White
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = "Sign in with your Google email to sync steps, territories, and cash rewards to Cloud Firestore across Android & iOS.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(20.dp))
-
-                            ElectricPurpleButton(
-                                text = if (isGoogleLoading) "Signing in..." else "Continue with Google",
-                                icon = Icons.Filled.Login,
-                                loading = isGoogleLoading,
-                                enabled = !isGoogleLoading,
-                                onClick = {
-                                    errorMessage = null
-                                    statusMessage = null
-                                    sha1MismatchValue = null
-                                    isGoogleLoading = true
-                                    onGoogleSignInClicked(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        onAuthSuccess = {
-                                            isGoogleLoading = false
-                                            onAuthSuccess()
-                                        },
-                                        onAuthError = { msg ->
-                                            isGoogleLoading = false
-                                            errorMessage = msg
-                                        },
-                                        scope = scope,
-                                        onAuthCancelled = {
-                                            isGoogleLoading = false
-                                        },
-                                        onSha1Mismatch = { sha1 ->
-                                            sha1MismatchValue = sha1
-                                        }
-                                    )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                                testTag = "google_sign_in_button"
-                            )
-
-                            Spacer(Modifier.height(10.dp))
-                            TextButton(
-                                onClick = {
-                                    errorMessage = null
-                                    statusMessage = null
-                                    sha1MismatchValue = null
-                                    isGoogleLoading = true
-                                    startGoogleBrowserSignIn(
-                                        context = context,
-                                        onAuthSuccess = {
-                                            isGoogleLoading = false
-                                            onAuthSuccess()
-                                        },
-                                        onAuthError = { msg ->
-                                            isGoogleLoading = false
-                                            errorMessage = msg
-                                        },
-                                        onSha1Mismatch = { sha1 ->
-                                            sha1MismatchValue = sha1
-                                        }
-                                    )
-                                },
-                                enabled = !isGoogleLoading,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("google_browser_sign_in_btn")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Language,
-                                    contentDescription = null,
-                                    tint = NeonCyan,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = "Sign in with Google via Browser",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = NeonCyan
-                                )
-                            }
-                        }
-                    } else if (authMethod == AuthMethodMode.EMAIL) {
+                    if (authMethod == AuthMethodMode.EMAIL) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
                                 modifier = Modifier
@@ -457,6 +360,7 @@ fun AuthScreen(
                                 isEmailLoading = true
                                 if (authTab == AuthTabMode.LOGIN) {
                                     signInWithEmail(
+                                        context = context,
                                         email = emailInput,
                                         password = passwordInput,
                                         scope = scope,
@@ -471,6 +375,7 @@ fun AuthScreen(
                                     )
                                 } else {
                                     registerWithEmail(
+                                        context = context,
                                         fullName = registerFullName,
                                         email = emailInput,
                                         password = passwordInput,
@@ -569,7 +474,7 @@ fun AuthScreen(
                                 },
                                 icon = Icons.Filled.Login,
                                 loading = isEmailLoading,
-                                enabled = !isEmailLoading,
+                                enabled = !isEmailLoading && !isGoogleLoading,
                                 onClick = { submitEmailAuth() },
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "email_auth_submit_button"
@@ -800,6 +705,7 @@ fun AuthScreen(
                                                 if (verId != null) {
                                                     isVerifyingOtp = true
                                                     verifyPhoneOtpCode(
+                                                        context = context,
                                                         verificationId = verId,
                                                         smsCode = otpCode,
                                                         pendingDisplayName = registerFullName.trim().ifBlank { null },
@@ -822,6 +728,129 @@ fun AuthScreen(
                                 }
                             }
                         }
+                    }
+
+                    // Google Account Register & Login directly inside the Register / Login page card
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(1.dp)
+                                .background(Color(0x337FA4E6))
+                        )
+                        Text(
+                            text = if (authTab == AuthTabMode.REGISTER) "OR REGISTER WITH GOOGLE" else "OR CONTINUE WITH GOOGLE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFA7B7D4),
+                            modifier = Modifier.padding(horizontal = 10.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(1.dp)
+                                .background(Color(0x337FA4E6))
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            errorMessage = null
+                            statusMessage = null
+                            sha1MismatchValue = null
+                            isGoogleLoading = true
+                            onGoogleSignInClicked(
+                                context = context,
+                                credentialManager = credentialManager,
+                                onAuthSuccess = {
+                                    isGoogleLoading = false
+                                    onAuthSuccess()
+                                },
+                                onAuthError = { msg ->
+                                    isGoogleLoading = false
+                                    errorMessage = msg
+                                },
+                                scope = scope,
+                                onAuthCancelled = {
+                                    isGoogleLoading = false
+                                },
+                                onSha1Mismatch = { sha1 ->
+                                    sha1MismatchValue = sha1
+                                }
+                            )
+                        },
+                        enabled = !isGoogleLoading && !isEmailLoading && !isSendingOtp,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.5.dp, RoyalGold.copy(alpha = 0.85f)),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = Color(0x26FFD700),
+                            contentColor = Color.White
+                        ),
+                        contentPadding = PaddingValues(vertical = 14.dp, horizontal = 16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("google_sign_in_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Login,
+                            contentDescription = null,
+                            tint = RoyalGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                isGoogleLoading -> "Connecting Google Account..."
+                                authTab == AuthTabMode.REGISTER -> "Register & Sign In with Google Account"
+                                else -> "Sign In with Google Account"
+                            },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = RoyalGold
+                        )
+                    }
+
+                    TextButton(
+                        onClick = {
+                            errorMessage = null
+                            statusMessage = null
+                            sha1MismatchValue = null
+                            isGoogleLoading = true
+                            startGoogleBrowserSignIn(
+                                context = context,
+                                onAuthSuccess = {
+                                    isGoogleLoading = false
+                                    onAuthSuccess()
+                                },
+                                onAuthError = { msg ->
+                                    isGoogleLoading = false
+                                    errorMessage = msg
+                                },
+                                onSha1Mismatch = { sha1 ->
+                                    sha1MismatchValue = sha1
+                                }
+                            )
+                        },
+                        enabled = !isGoogleLoading && !isEmailLoading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("google_browser_sign_in_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Language,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = "Use Google Account via Browser",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = NeonCyan
+                        )
                     }
 
                     if (statusMessage != null) {
