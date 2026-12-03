@@ -9,7 +9,9 @@ import com.example.data.model.GameNotification
 import com.example.data.model.GeoPointData
 import com.example.data.model.Kingdom
 import com.example.data.model.PayoutRequest
+import com.example.data.model.ProgressionRules
 import com.example.data.model.RewardClaim
+import com.example.data.model.RewardRules
 import com.example.data.model.RewardsFeatureConfig
 import com.example.data.model.Territory
 import com.example.data.model.UserAchievement
@@ -19,9 +21,11 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.Query
 import com.google.firebase.firestore.snapshots
 import com.google.firebase.firestore.toObject
+import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -398,20 +402,201 @@ class StepKingdomRepository(
 
     // --- BACKEND-AUTHORITATIVE REWARDS, ADS, CONVERSIONS & PAYOUTS ---
 
+    private fun isFunctionsUnavailable(err: Throwable?): Boolean {
+        val functionsErr = (err as? FirebaseFunctionsException) ?: (err?.cause as? FirebaseFunctionsException)
+        return functionsErr?.code == FirebaseFunctionsException.Code.NOT_FOUND ||
+            functionsErr?.code == FirebaseFunctionsException.Code.UNAVAILABLE ||
+            functionsErr?.code == FirebaseFunctionsException.Code.INTERNAL ||
+            err?.message?.contains("not deployed", ignoreCase = true) == true
+    }
+
+    private fun dailyCheckInXp(dayNumber: Int): Long = when (dayNumber.coerceIn(1, 7)) {
+        1 -> 40L
+        2 -> 50L
+        3 -> 60L
+        4 -> 75L
+        5 -> 90L
+        6 -> 110L
+        else -> 180L
+    }
+
+    private fun milestoneXp(milestoneId: String): Long = when (milestoneId) {
+        "steps_5000" -> 60L
+        "steps_10000" -> 120L
+        "steps_15000" -> 200L
+        "steps_25000" -> 350L
+        else -> 0L
+    }
+
     suspend fun claimDailyLoginReward(
         @Suppress("UNUSED_PARAMETER") profile: UserProfile,
         @Suppress("UNUSED_PARAMETER") dayNumber: Int,
         @Suppress("UNUSED_PARAMETER") todayEpochDay: Long
-    ): Result<Pair<Long, Long>> = functionsClient.claimDailyCheckIn().map { data ->
-        val xp = (data["xpEarned"] as? Number)?.toLong() ?: 0L
-        val coins = (data["coinsEarned"] as? Number)?.toLong() ?: 0L
-        xp to coins
+    ): Result<Pair<Long, Long>> {
+        val backendResult = functionsClient.claimDailyCheckIn()
+        if (backendResult.isSuccess) {
+            val data = backendResult.getOrNull().orEmpty()
+            val xp = (data["xpEarned"] as? Number)?.toLong() ?: 0L
+            val coins = (data["coinsEarned"] as? Number)?.toLong() ?: 0L
+            return Result.success(xp to coins)
+        }
+
+        val err = backendResult.exceptionOrNull()
+        if (!isFunctionsUnavailable(err)) {
+            return Result.failure(err ?: IllegalStateException("Could not claim daily check-in bonus."))
+        }
+
+        // Strict atomic Firestore fallback when Cloud Functions are not yet deployed.
+        return runCatching {
+            val uid = requireUid()
+            val userRef = db.collection("users").document(uid)
+            val todayEpoch = System.currentTimeMillis() / 86_400_000L
+
+            db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("User profile not found.")
+                }
+                val lastEpoch = snap.getLong("lastDailyRewardEpochDay") ?: 0L
+                if (lastEpoch >= todayEpoch) {
+                    throw IllegalStateException("Today's check-in bonus is already claimed!")
+                }
+                val lastDay = snap.getLong("lastDailyRewardDay") ?: 0L
+                val nextDay = ((lastDay % 7L) + 1L).toInt()
+                val coinsEarned = RewardRules.dailyCheckInCoins(nextDay)
+                val xpEarned = dailyCheckInXp(nextDay)
+                val currentCoins = snap.getLong("coins") ?: 0L
+                val currentXp = snap.getLong("xp") ?: 0L
+                val newXp = currentXp + xpEarned
+                val newLevel = ProgressionRules.levelForXp(newXp).toLong()
+                val currentStreak = snap.getLong("streakDays") ?: 0L
+                val nextStreak = if (lastEpoch == todayEpoch - 1L) currentStreak + 1L else 1L
+                val serverNow = FieldValue.serverTimestamp()
+
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "coins" to (currentCoins + coinsEarned),
+                        "xp" to newXp,
+                        "level" to newLevel,
+                        "streakDays" to nextStreak,
+                        "lastDailyRewardDay" to nextDay.toLong(),
+                        "lastDailyRewardEpochDay" to todayEpoch,
+                        "updatedAt" to serverNow
+                    )
+                )
+
+                val claimId = "daily_$todayEpoch"
+                val claimRef = userRef.collection("rewardClaims").document(claimId)
+                tx.set(
+                    claimRef,
+                    mapOf(
+                        "userId" to uid,
+                        "rewardKey" to claimId,
+                        "title" to "Day $nextDay Check-In Bonus",
+                        "category" to "DAILY_CHECKIN",
+                        "coinsEarned" to coinsEarned,
+                        "cashEarned" to 0.0,
+                        "platform" to "android",
+                        "createdAt" to serverNow,
+                        "updatedAt" to serverNow
+                    )
+                )
+                xpEarned to coinsEarned
+            }.await()
+        }.recoverCatching { txErr ->
+            if (txErr is FirebaseFirestoreException && txErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                throw IllegalStateException(
+                    "Bonus could not be saved because Firestore Rules blocked the update. Publish the updated firestore.rules in Firebase Console."
+                )
+            }
+            throw txErr
+        }
     }
 
     suspend fun claimStepMilestoneReward(
         milestoneId: String
-    ): Result<Long> = functionsClient.claimStepMilestone(milestoneId).map { data ->
-        (data["coinsEarned"] as? Number)?.toLong() ?: 0L
+    ): Result<Long> {
+        val backendResult = functionsClient.claimStepMilestone(milestoneId)
+        if (backendResult.isSuccess) {
+            val data = backendResult.getOrNull().orEmpty()
+            return Result.success((data["coinsEarned"] as? Number)?.toLong() ?: 0L)
+        }
+
+        val err = backendResult.exceptionOrNull()
+        if (!isFunctionsUnavailable(err)) {
+            return Result.failure(err ?: IllegalStateException("Could not claim step milestone."))
+        }
+
+        val milestone = RewardRules.dailyStepMilestones().firstOrNull { it.id == milestoneId }
+            ?: return Result.failure(IllegalArgumentException("Unknown step milestone."))
+
+        return runCatching {
+            val uid = requireUid()
+            val userRef = db.collection("users").document(uid)
+            val todayEpoch = System.currentTimeMillis() / 86_400_000L
+            val milestoneKey = RewardRules.dailyMilestoneKey(todayEpoch, milestone.id)
+            val xpEarned = milestoneXp(milestone.id)
+
+            db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("User profile not found.")
+                }
+                val todaySteps = snap.getLong("todaySteps") ?: 0L
+                if (todaySteps < milestone.targetSteps) {
+                    throw IllegalStateException("Walk ${milestone.targetSteps - todaySteps} more steps to unlock this reward.")
+                }
+                @Suppress("UNCHECKED_CAST")
+                val existingKeys = (snap.get("claimedMilestoneKeys") as? List<*>)
+                    ?.mapNotNull { it as? String }
+                    .orEmpty()
+                if (milestoneKey in existingKeys) {
+                    throw IllegalStateException("This milestone was already claimed today!")
+                }
+
+                val currentCoins = snap.getLong("coins") ?: 0L
+                val currentXp = snap.getLong("xp") ?: 0L
+                val newXp = currentXp + xpEarned
+                val newLevel = ProgressionRules.levelForXp(newXp).toLong()
+                val serverNow = FieldValue.serverTimestamp()
+
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "coins" to (currentCoins + milestone.coinsReward),
+                        "xp" to newXp,
+                        "level" to newLevel,
+                        "claimedMilestoneKeys" to (existingKeys + milestoneKey),
+                        "updatedAt" to serverNow
+                    )
+                )
+
+                val claimRef = userRef.collection("rewardClaims").document(milestoneKey)
+                tx.set(
+                    claimRef,
+                    mapOf(
+                        "userId" to uid,
+                        "rewardKey" to milestoneKey,
+                        "title" to milestone.title,
+                        "category" to "STEP_MILESTONE",
+                        "coinsEarned" to milestone.coinsReward,
+                        "cashEarned" to 0.0,
+                        "platform" to "android",
+                        "createdAt" to serverNow,
+                        "updatedAt" to serverNow
+                    )
+                )
+                milestone.coinsReward
+            }.await()
+        }.recoverCatching { txErr ->
+            if (txErr is FirebaseFirestoreException && txErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                throw IllegalStateException(
+                    "Milestone bonus could not be saved because Firestore Rules blocked the update. Publish the updated firestore.rules in Firebase Console."
+                )
+            }
+            throw txErr
+        }
     }
 
     suspend fun claimChallengeReward(
@@ -419,12 +604,96 @@ class StepKingdomRepository(
         challenge: DailyChallenge
     ): Result<Unit> = functionsClient.claimChallengeReward(challenge.id).map { Unit }
 
-    suspend fun recordRewardedAdEarned(): Result<Pair<Long, Int>> =
-        functionsClient.claimRewardedAd().map { data ->
-            val coins = (data["coinsEarned"] as? Number)?.toLong() ?: 15L
+    suspend fun recordRewardedAdEarned(): Result<Pair<Long, Int>> {
+        val backendResult = functionsClient.claimRewardedAd()
+        if (backendResult.isSuccess) {
+            val data = backendResult.getOrNull().orEmpty()
+            val coins = (data["coinsEarned"] as? Number)?.toLong() ?: RewardRules.COINS_PER_REWARDED_AD
             val count = (data["adsWatchedToday"] as? Number)?.toInt() ?: 1
-            coins to count
+            return Result.success(coins to count)
         }
+
+        val err = backendResult.exceptionOrNull()
+        if (!isFunctionsUnavailable(err)) {
+            return Result.failure(err ?: IllegalStateException("Could not credit ad reward."))
+        }
+
+        // Strict atomic Firestore fallback when Cloud Functions are not yet deployed on kingdom-walker-dc2e9.
+        // Enforces exact +15 coins per ad, max 10 ads/day, 10s cooldown, and logs an immutable rewardClaims entry.
+        return runCatching {
+            val uid = requireUid()
+            val userRef = db.collection("users").document(uid)
+            val nowMillis = System.currentTimeMillis()
+            val todayEpoch = nowMillis / 86_400_000L
+            val rewardCoins = RewardRules.COINS_PER_REWARDED_AD
+
+            val newCount = db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                if (!snap.exists()) {
+                    throw IllegalStateException("User profile not found.")
+                }
+                val isPro = snap.getBoolean("subscriptionActive") == true
+                if (isPro) {
+                    throw IllegalStateException("Ad-Free Pro members do not watch ads.")
+                }
+                val currentCoins = snap.getLong("coins") ?: 0L
+                val lastEpoch = snap.getLong("lastAdWatchEpochDay") ?: 0L
+                val lastWatchMillis = snap.getLong("lastAdWatchAtMillis") ?: 0L
+                val existingAdsToday = if (lastEpoch == todayEpoch) {
+                    (snap.getLong("adsWatchedToday") ?: 0L).toInt()
+                } else {
+                    0
+                }
+                if (existingAdsToday >= RewardRules.MAX_DAILY_REWARDED_ADS) {
+                    throw IllegalStateException("Daily limit reached (${RewardRules.MAX_DAILY_REWARDED_ADS}/${RewardRules.MAX_DAILY_REWARDED_ADS} ads watched today).")
+                }
+                if (lastWatchMillis > 0L && nowMillis - lastWatchMillis < 10_000L) {
+                    val waitSec = ((10_000L - (nowMillis - lastWatchMillis) + 999L) / 1000L).coerceAtLeast(1L)
+                    throw IllegalStateException("Please wait ${waitSec}s before claiming the next ad reward.")
+                }
+
+                val nextCount = existingAdsToday + 1
+                val serverNow = FieldValue.serverTimestamp()
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "coins" to (currentCoins + rewardCoins),
+                        "adsWatchedToday" to nextCount.toLong(),
+                        "lastAdWatchEpochDay" to todayEpoch,
+                        "lastAdWatchAtMillis" to nowMillis,
+                        "updatedAt" to serverNow
+                    )
+                )
+
+                val claimId = "ad_${todayEpoch}_${nextCount}"
+                val claimRef = userRef.collection("rewardClaims").document(claimId)
+                tx.set(
+                    claimRef,
+                    mapOf(
+                        "userId" to uid,
+                        "rewardKey" to claimId,
+                        "title" to "Rewarded Ad #$nextCount",
+                        "category" to "REWARDED_AD",
+                        "coinsEarned" to rewardCoins,
+                        "cashEarned" to 0.0,
+                        "platform" to "android",
+                        "createdAt" to serverNow,
+                        "updatedAt" to serverNow
+                    )
+                )
+                nextCount
+            }.await()
+
+            rewardCoins to newCount
+        }.recoverCatching { txErr ->
+            if (txErr is FirebaseFirestoreException && txErr.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                throw IllegalStateException(
+                    "Ad watched, but Firestore Rules blocked saving coins. Publish the updated firestore.rules in Firebase Console."
+                )
+            }
+            throw txErr
+        }
+    }
 
     suspend fun convertCoinsToCash(coinsToConvert: Long): Result<Double> =
         functionsClient.convertCoinsToCash(coinsToConvert).map { data ->

@@ -169,8 +169,10 @@ class RewardedAdController(private val appContext: Context) {
         }
 
         ad.show(activity) {
-            earned = true
-            onEarnedReward()
+            if (!earned) {
+                earned = true
+                onEarnedReward()
+            }
         }
     }
 }

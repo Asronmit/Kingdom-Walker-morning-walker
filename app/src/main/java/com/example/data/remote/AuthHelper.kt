@@ -298,7 +298,8 @@ private fun mapEmailAuthError(e: Exception, isRegister: Boolean): String {
     val isExpectedUserError = e is FirebaseAuthInvalidCredentialsException ||
         e is FirebaseAuthWeakPasswordException ||
         e is FirebaseAuthUserCollisionException ||
-        e is FirebaseAuthInvalidUserException
+        e is FirebaseAuthInvalidUserException ||
+        e is FirebaseTooManyRequestsException
     if (isExpectedUserError) {
         Log.w("Auth", "Email ${if (isRegister) "registration" else "sign-in"} rejected: ${e.localizedMessage}")
     } else {
@@ -329,7 +330,7 @@ private fun mapEmailAuthError(e: Exception, isRegister: Boolean): String {
         is FirebaseNetworkException ->
             "Network error. Check your internet connection and try again."
         is FirebaseTooManyRequestsException ->
-            "Too many attempts. Please wait a minute and try again, or reset your password."
+            "Too many failed attempts — Firebase temporarily paused sign-in from this device. Wait a few minutes, or tap Forgot password / Register below."
         is FirebaseAuthException ->
             when (e.errorCode) {
                 "ERROR_OPERATION_NOT_ALLOWED" ->

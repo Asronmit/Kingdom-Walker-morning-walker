@@ -461,8 +461,10 @@ class StepKingdomViewModel(
         }
         val nextDay = ((profile.lastDailyRewardDay % 7L) + 1L).toInt()
         viewModelScope.launch {
+            _isBusy.value = true
             val oldLevel = profile.level.toInt()
             val res = repository.claimDailyLoginReward(profile, nextDay, todayEpoch)
+            _isBusy.value = false
             res.onSuccess { (xp, coins) ->
                 _snackbarMessage.value = "Day $nextDay Check-In Claimed: +$coins Coins & +$xp XP!"
                 val newLevel = ProgressionRules.levelForXp(profile.xp + xp)

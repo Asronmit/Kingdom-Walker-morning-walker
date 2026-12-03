@@ -214,6 +214,112 @@ test("3. Users enforce PII isolation, zero-value initial create, and block clien
       updatedAt: pastDate(300),
     })
   );
+
+  // Strictly bounded +15 rewarded-ad credit succeeds (1/10 today)
+  const adEpoch = Math.floor(Date.now() / 86400000);
+  const firstWatchMs = Date.now() - 20000;
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).update({
+      coins: 15,
+      adsWatchedToday: 1,
+      lastAdWatchEpochDay: adEpoch,
+      lastAdWatchAtMillis: firstWatchMs,
+      updatedAt: pastDate(200),
+    })
+  );
+
+  // Rapid spam within 10s cooldown or coin inflation (+16) MUST FAIL
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      coins: 30,
+      adsWatchedToday: 2,
+      lastAdWatchEpochDay: adEpoch,
+      lastAdWatchAtMillis: firstWatchMs + 3000,
+      updatedAt: pastDate(150),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      coins: 31,
+      adsWatchedToday: 2,
+      lastAdWatchEpochDay: adEpoch,
+      lastAdWatchAtMillis: firstWatchMs + 15000,
+      updatedAt: pastDate(100),
+    })
+  );
+
+  // Valid Day 1 Daily Check-In Bonus (+15 coins, +40 xp) succeeds
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).update({
+      coins: 30,
+      xp: 40,
+      level: 1,
+      streakDays: 1,
+      lastDailyRewardDay: 1,
+      lastDailyRewardEpochDay: adEpoch,
+      updatedAt: pastDate(90),
+    })
+  );
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).collection("rewardClaims").doc(`daily_${adEpoch}`).set({
+      userId: ALICE_UID,
+      rewardKey: `daily_${adEpoch}`,
+      title: "Day 1 Check-In Bonus",
+      category: "DAILY_CHECKIN",
+      coinsEarned: 15,
+      cashEarned: 0,
+      platform: "android",
+      createdAt: pastDate(90),
+      updatedAt: pastDate(90),
+    })
+  );
+
+  // Duplicate same-day check-in or inflated day bonus MUST FAIL
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      coins: 50,
+      xp: 90,
+      level: 1,
+      streakDays: 2,
+      lastDailyRewardDay: 2,
+      lastDailyRewardEpochDay: adEpoch,
+      updatedAt: pastDate(80),
+    })
+  );
+
+  // Step milestone without enough todaySteps MUST FAIL
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      coins: 50,
+      xp: 100,
+      level: 1,
+      claimedMilestoneKeys: [`milestone_${adEpoch}_steps_5000`],
+      updatedAt: pastDate(70),
+    })
+  );
+
+  // Step milestone with sufficient todaySteps succeeds once, duplicate fails
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("users").doc(ALICE_UID).update({ todaySteps: 6000 });
+  });
+  await assertSucceeds(
+    alice.collection("users").doc(ALICE_UID).update({
+      coins: 50,
+      xp: 100,
+      level: 1,
+      claimedMilestoneKeys: [`milestone_${adEpoch}_steps_5000`],
+      updatedAt: pastDate(60),
+    })
+  );
+  await assertFails(
+    alice.collection("users").doc(ALICE_UID).update({
+      coins: 70,
+      xp: 160,
+      level: 1,
+      claimedMilestoneKeys: [`milestone_${adEpoch}_steps_5000`, `milestone_${adEpoch}_steps_5000`],
+      updatedAt: pastDate(50),
+    })
+  );
 });
 
 // 4. Private subcollections: owner read-only; ALL client writes blocked (except notification read/delete)

@@ -798,6 +798,7 @@ fun MapAndCaptureScreen(
                 scope.launch {
                     localPrefs.saveMapLocation(place.lat, place.lng, place.shortLabel)
                 }
+                followLiveLocation = true
                 panOffset = Offset.Zero
                 zoomLevel = 15.6f
                 showSearchLocationDialog = false
@@ -806,6 +807,7 @@ fun MapAndCaptureScreen(
                 scope.launch {
                     localPrefs.clearSavedMapLocation()
                 }
+                followLiveLocation = true
                 panOffset = Offset.Zero
                 zoomLevel = 16.2f
                 if (context.hasDeviceLocationPermission()) {
@@ -990,7 +992,9 @@ fun TacticalKingdomMapCanvas(
     val context = LocalContext.current
     val density = LocalDensity.current.density
     val textMeasurer = rememberTextMeasurer()
-    val tileRevision by MapTileCache.tileRevision.collectAsStateWithLifecycle()
+    val tileRevisionState = MapTileCache.tileRevision.collectAsStateWithLifecycle()
+    val loadedTileCount by MapTileCache.loadedTileCount.collectAsStateWithLifecycle()
+    val failedTileCount by MapTileCache.failedTileCount.collectAsStateWithLifecycle()
     val pulseTransition = rememberInfiniteTransition(label = "gps_beacon_pulse")
     val pulseRadiusFactor by pulseTransition.animateFloat(
         initialValue = 0.85f,
@@ -1013,9 +1017,8 @@ fun TacticalKingdomMapCanvas(
                     }
                 }
         ) {
-            // Read tileRevision so newly fetched map tiles immediately trigger redraw
-            @Suppress("UNUSED_VARIABLE")
-            val revisionTrigger = tileRevision
+            // Read tileRevisionState.value in draw phase so every newly fetched tile triggers an immediate redraw
+            if (tileRevisionState.value < 0L) return@Canvas
 
             val tileZoom = zoomLevel.toInt().coerceIn(3, tileStyle.maxNativeZoom)
             val fractionalScale = 2.0.pow(zoomLevel.toDouble() - tileZoom.toDouble())
@@ -1262,6 +1265,25 @@ fun TacticalKingdomMapCanvas(
                 drawText(
                     textLayoutResult = measuredYou,
                     topLeft = Offset(bLeft + pH, bTop + pV)
+                )
+            }
+        }
+
+        if (loadedTileCount == 0 && failedTileCount >= 4) {
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clickable { MapTileCache.retryFailedTiles() }
+                    .testTag("map_retry_tiles_pill"),
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xDD0B172B),
+                border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.65f))
+            ) {
+                Text(
+                    text = "Map tiles offline — Tap to Reload",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NeonCyan,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                 )
             }
         }

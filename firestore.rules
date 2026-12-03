@@ -166,10 +166,165 @@ service cloud.firestore {
       allow list, create, update, delete: if false;
     }
 
+    function dailyCheckInCoinsForDay(day) {
+      return day == 1 ? 15 :
+             day == 2 ? 20 :
+             day == 3 ? 25 :
+             day == 4 ? 30 :
+             day == 5 ? 40 :
+             day == 6 ? 50 : 100;
+    }
+
+    function dailyCheckInXpForDay(day) {
+      return day == 1 ? 40 :
+             day == 2 ? 50 :
+             day == 3 ? 60 :
+             day == 4 ? 75 :
+             day == 5 ? 90 :
+             day == 6 ? 110 : 180;
+    }
+
+    function isValidDailyCheckInUpdate() {
+      let prevDay = existing().get('lastDailyRewardDay', 0);
+      let nextDay = (prevDay % 7) + 1;
+      let prevEpoch = existing().get('lastDailyRewardEpochDay', 0);
+      let expectedStreak = prevEpoch == incoming().lastDailyRewardEpochDay - 1
+        ? existing().get('streakDays', 0) + 1
+        : 1;
+      return incoming().lastDailyRewardEpochDay is int &&
+             incoming().lastDailyRewardEpochDay > prevEpoch &&
+             incoming().lastDailyRewardEpochDay > 0 &&
+             incoming().lastDailyRewardDay is int &&
+             incoming().lastDailyRewardDay == nextDay &&
+             incoming().coins is int &&
+             incoming().coins == existing().get('coins', 0) + dailyCheckInCoinsForDay(nextDay) &&
+             incoming().xp is int &&
+             incoming().xp == existing().get('xp', 0) + dailyCheckInXpForDay(nextDay) &&
+             incoming().level is int &&
+             incoming().level >= existing().get('level', 1) &&
+             incoming().level <= existing().get('level', 1) + 1 &&
+             incoming().streakDays is int &&
+             incoming().streakDays == expectedStreak &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function isValidDailyCheckInClaim(userId, claimId) {
+      return claimId.matches('^daily_[0-9]+$') &&
+             incoming().keys().hasAll(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
+             incoming().keys().hasOnly(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
+             incoming().userId == userId &&
+             incoming().rewardKey == claimId &&
+             incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80 &&
+             incoming().category == 'DAILY_CHECKIN' &&
+             incoming().coinsEarned in [15, 20, 25, 30, 40, 50, 100] &&
+             incoming().cashEarned == 0 &&
+             incoming().platform in ['android', 'ios'] &&
+             isValidTimestamp(incoming().createdAt) &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function matchesStepMilestoneReward(addedKey, todaySteps, coinDelta, xpDelta) {
+      return (addedKey.matches('^milestone_[0-9]+_steps_5000$') && todaySteps >= 5000 && coinDelta == 20 && xpDelta == 60) ||
+             (addedKey.matches('^milestone_[0-9]+_steps_10000$') && todaySteps >= 10000 && coinDelta == 45 && xpDelta == 120) ||
+             (addedKey.matches('^milestone_[0-9]+_steps_15000$') && todaySteps >= 15000 && coinDelta == 80 && xpDelta == 200) ||
+             (addedKey.matches('^milestone_[0-9]+_steps_25000$') && todaySteps >= 25000 && coinDelta == 150 && xpDelta == 350);
+    }
+
+    function isValidStepMilestoneUpdate() {
+      let prevKeys = existing().get('claimedMilestoneKeys', []);
+      let nextKeys = incoming().claimedMilestoneKeys;
+      return nextKeys is list &&
+             nextKeys.size() == prevKeys.size() + 1 &&
+             nextKeys.hasAll(prevKeys) &&
+             !(nextKeys[prevKeys.size()] in prevKeys) &&
+             incoming().coins is int &&
+             incoming().xp is int &&
+             matchesStepMilestoneReward(
+               nextKeys[prevKeys.size()],
+               existing().get('todaySteps', 0),
+               incoming().coins - existing().get('coins', 0),
+               incoming().xp - existing().get('xp', 0)
+             ) &&
+             incoming().level is int &&
+             incoming().level >= existing().get('level', 1) &&
+             incoming().level <= existing().get('level', 1) + 1 &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function isValidStepMilestoneClaim(userId, claimId) {
+      return claimId.matches('^milestone_[0-9]+_steps_(5000|10000|15000|25000)$') &&
+             incoming().keys().hasAll(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
+             incoming().keys().hasOnly(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
+             incoming().userId == userId &&
+             incoming().rewardKey == claimId &&
+             incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80 &&
+             incoming().category == 'STEP_MILESTONE' &&
+             incoming().coinsEarned in [20, 45, 80, 150] &&
+             incoming().cashEarned == 0 &&
+             incoming().platform in ['android', 'ios'] &&
+             isValidTimestamp(incoming().createdAt) &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function isValidRewardedAdUpdate() {
+      return existing().get('subscriptionActive', false) == false &&
+             incoming().coins is int &&
+             incoming().coins == existing().get('coins', 0) + 15 &&
+             incoming().adsWatchedToday is int &&
+             incoming().adsWatchedToday >= 1 &&
+             incoming().adsWatchedToday <= 10 &&
+             incoming().lastAdWatchEpochDay is int &&
+             incoming().lastAdWatchEpochDay >= existing().get('lastAdWatchEpochDay', 0) &&
+             incoming().lastAdWatchEpochDay > 0 &&
+             (
+               (incoming().lastAdWatchEpochDay == existing().get('lastAdWatchEpochDay', 0) &&
+                incoming().adsWatchedToday == existing().get('adsWatchedToday', 0) + 1) ||
+               (incoming().lastAdWatchEpochDay > existing().get('lastAdWatchEpochDay', 0) &&
+                incoming().adsWatchedToday == 1)
+             ) &&
+             incoming().lastAdWatchAtMillis is int &&
+             incoming().lastAdWatchAtMillis >= existing().get('lastAdWatchAtMillis', 0) + 10000 &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function isValidRewardedAdClaim(userId, claimId) {
+      return claimId.matches('^ad_[0-9]+_([1-9]|10)$') &&
+             incoming().keys().hasAll(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
+             incoming().keys().hasOnly(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
+             incoming().userId == userId &&
+             incoming().rewardKey == claimId &&
+             incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80 &&
+             incoming().category == 'REWARDED_AD' &&
+             incoming().coinsEarned == 15 &&
+             incoming().cashEarned == 0 &&
+             incoming().platform in ['android', 'ios'] &&
+             isValidTimestamp(incoming().createdAt) &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function isAllowedUserUpdate(changed) {
+      return (changed.hasOnly([
+               'fullName', 'kingdomName', 'avatarId', 'bannerColor', 'bannerEmblem',
+               'hideHomeZone', 'safetyWarningsEnabled', 'notificationsEnabled', 'darkModeEnabled',
+               'country', 'state', 'city', 'platform', 'updatedAt'
+             ]) && isValidUserIdentityAndCosmetics(incoming())) ||
+             (changed.hasOnly([
+               'coins', 'adsWatchedToday', 'lastAdWatchEpochDay', 'lastAdWatchAtMillis', 'updatedAt'
+             ]) && changed.hasAll(['coins', 'lastAdWatchAtMillis', 'updatedAt']) && isValidRewardedAdUpdate()) ||
+             (changed.hasOnly([
+               'coins', 'xp', 'level', 'streakDays',
+               'lastDailyRewardDay', 'lastDailyRewardEpochDay', 'updatedAt'
+             ]) && changed.hasAll(['coins', 'lastDailyRewardEpochDay', 'updatedAt']) && isValidDailyCheckInUpdate()) ||
+             (changed.hasOnly([
+               'coins', 'xp', 'level', 'claimedMilestoneKeys', 'updatedAt'
+             ]) && changed.hasAll(['coins', 'claimedMilestoneKeys', 'updatedAt']) && isValidStepMilestoneUpdate());
+    }
+
     // =========================================================================
     // 1. PRIVATE USER PROFILES & SUBCOLLECTIONS (OWNER + ADMIN ONLY)
-    // Clients CANNOT modify coins, cashBalance, verified steps, level, xp,
-    // subscriptionActive/Tier/Plan, adsWatchedToday, or claimedMilestoneKeys.
+    // Clients CANNOT modify cashBalance, totalCashEarned, verified steps,
+    // or subscriptionActive/Tier/Plan.
+    // Daily Check-In, Step Milestones, and Rewarded Ads are strictly bounded.
     // =========================================================================
     match /users/{userId} {
       allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
@@ -195,24 +350,24 @@ service cloud.firestore {
                        isValidUserIdentityAndCosmetics(incoming()) &&
                        isZeroInitializedUserProfile(incoming());
 
-      // Client updates are STRICTLY restricted to cosmetic profile & local preference fields.
-      allow update: if isOwner(userId) && isValidId(userId) &&
-                       isValidUserIdentityAndCosmetics(incoming()) &&
-                       incoming().userId == existing().userId &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly([
-                         'fullName', 'kingdomName', 'avatarId', 'bannerColor', 'bannerEmblem',
-                         'hideHomeZone', 'safetyWarningsEnabled', 'notificationsEnabled', 'darkModeEnabled',
-                         'country', 'state', 'city', 'platform', 'updatedAt'
-                       ]);
+      // Client updates: cosmetic/preferences OR strictly bounded ad / daily check-in / step milestone credits
+      allow update: if isOwner(userId) &&
+                       request.resource.data.userId == resource.data.userId &&
+                       request.resource.data.createdAt == resource.data.createdAt &&
+                       isAllowedUserUpdate(request.resource.data.diff(resource.data).affectedKeys());
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      // Immutable Reward Claim Ledger — strictly backend Cloud Function writes
+      // Immutable Reward Claim Ledger — strictly bounded audit logs for ads, daily check-in, and step milestones
       match /rewardClaims/{claimId} {
         allow get: if (isOwner(userId) || isAdmin()) && isValidId(claimId);
         allow list: if isOwner(userId) || isAdmin();
-        allow create, update, delete: if false;
+        allow create: if isOwner(userId) && isValidId(claimId) && (
+                          isValidRewardedAdClaim(userId, claimId) ||
+                          isValidDailyCheckInClaim(userId, claimId) ||
+                          isValidStepMilestoneClaim(userId, claimId)
+                        );
+        allow update, delete: if false;
       }
 
       // Private GPS Walking Sessions — owner/admin read-only; backend anti-cheat writes only

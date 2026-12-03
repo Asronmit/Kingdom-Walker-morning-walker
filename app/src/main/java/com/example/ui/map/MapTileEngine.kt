@@ -8,6 +8,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,12 +25,12 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * 100% free, keyless live map tile styles (OpenStreetMap, CARTO, and Esri World Imagery).
- * No Google Maps SDK or Maps API key is required.
+ * 100% free, keyless live map tile styles (OpenStreetMap, CARTO, Esri World Street & Imagery).
+ * Zero Google Maps SDK or Maps API key is required.
  */
 enum class MapTileStyle(val key: String, val attribution: String, val maxNativeZoom: Int) {
-    STREET("street", "Live Map • © OpenStreetMap & CARTO", 19),
-    SATELLITE("sat", "Live Satellite • © Esri", 17)
+    STREET("street", "Free Live Map • © OpenStreetMap & CARTO", 19),
+    SATELLITE("sat", "Free Satellite • © Esri World Imagery", 17)
 }
 
 object WebMercator {
@@ -63,9 +64,12 @@ data class ParentTileFallback(
 
 object MapTileCache {
     private const val TAG = "MapTileCache"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // Keep up to 180 decoded map tiles in fast memory for smooth live panning/zooming
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val tileDispatcher = Dispatchers.IO.limitedParallelism(6)
+    private val scope = CoroutineScope(SupervisorJob() + tileDispatcher)
+
+    // Keep up to 180 decoded 256x256 map tiles (~45MB max) in fast memory
     private val memoryCache = object : LruCache<String, ImageBitmap>(180) {}
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val failedAttempts = ConcurrentHashMap<String, Long>()
@@ -73,12 +77,18 @@ object MapTileCache {
     private val _tileRevision = MutableStateFlow(0L)
     val tileRevision: StateFlow<Long> = _tileRevision.asStateFlow()
 
+    private val _loadedTileCount = MutableStateFlow(0)
+    val loadedTileCount: StateFlow<Int> = _loadedTileCount.asStateFlow()
+
+    private val _failedTileCount = MutableStateFlow(0)
+    val failedTileCount: StateFlow<Int> = _failedTileCount.asStateFlow()
+
     @Volatile
     private var cacheDir: File? = null
 
     fun init(context: Context) {
         if (cacheDir == null) {
-            cacheDir = File(context.applicationContext.cacheDir, "kingdom_walker_free_tiles_v2")
+            cacheDir = File(context.applicationContext.cacheDir, "kingdom_walker_free_tiles_v3")
         }
     }
 
@@ -100,9 +110,9 @@ object MapTileCache {
 
         memoryCache.get(key)?.let { return it }
 
-        // Avoid hammering a failed tile continuously (retry after 10s)
+        // Avoid hammering a failed tile continuously (retry after 8s)
         val lastFail = failedAttempts[key]
-        if (lastFail != null && System.currentTimeMillis() - lastFail < 10_000L) {
+        if (lastFail != null && System.currentTimeMillis() - lastFail < 8_000L) {
             return null
         }
 
@@ -113,12 +123,15 @@ object MapTileCache {
                     if (bitmap != null) {
                         memoryCache.put(key, bitmap)
                         failedAttempts.remove(key)
+                        _loadedTileCount.update { it + 1 }
                         _tileRevision.update { it + 1L }
                     } else {
                         failedAttempts[key] = System.currentTimeMillis()
+                        _failedTileCount.update { it + 1 }
                     }
                 } catch (e: Exception) {
                     failedAttempts[key] = System.currentTimeMillis()
+                    _failedTileCount.update { it + 1 }
                     Log.w(TAG, "Tile load error for $key: ${e.message}")
                 } finally {
                     inFlight.remove(key)
@@ -158,6 +171,7 @@ object MapTileCache {
 
     fun retryFailedTiles() {
         failedAttempts.clear()
+        _failedTileCount.value = 0
         _tileRevision.update { it + 1L }
     }
 
@@ -197,18 +211,21 @@ object MapTileCache {
         val sub = listOf("a", "b", "c", "d")[(x + y).and(Int.MAX_VALUE) % 4]
         return when (style) {
             MapTileStyle.STREET -> listOf(
-                // Free keyless HiDPI street map with full roads, places, parks, and labels
-                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y@2x.png",
-                // Free keyless standard OpenStreetMap tiles fallback
+                // 1. Free keyless CARTO Voyager 256x256 street tiles (fast global CDN, full street labels)
+                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
+                // 2. Free keyless official OpenStreetMap tiles
                 "https://tile.openstreetmap.org/$z/$x/$y.png",
-                // Free keyless dark street map fallback
-                "https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$y.png"
+                // 3. Free keyless Esri World Street Map fallback
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
+                // 4. Free keyless CARTO Light fallback
+                "https://$sub.basemaps.cartocdn.com/light_all/$z/$x/$y.png"
             )
             MapTileStyle.SATELLITE -> listOf(
-                // Free keyless Esri World Imagery satellite tiles
+                // 1. Free keyless Esri World Imagery satellite tiles
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x",
-                // Graceful fallback to free street tiles if imagery unavailable
-                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
+                // 2. Free keyless Esri World Street Map fallback
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/$z/$y/$x",
+                // 3. Free keyless OpenStreetMap fallback
                 "https://tile.openstreetmap.org/$z/$x/$y.png"
             )
         }
@@ -218,13 +235,17 @@ object MapTileCache {
         var conn: HttpURLConnection? = null
         return try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 6_000
-                readTimeout = 8_000
+                connectTimeout = 8_000
+                readTimeout = 10_000
                 instanceFollowRedirects = true
                 setRequestProperty("User-Agent", "KingdomWalker/1.0 (Android; com.aistudio.stepkingdom.rkvmqz)")
                 setRequestProperty("Accept", "image/png,image/jpeg,image/webp,*/*")
             }
             if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                val contentType = conn.contentType.orEmpty()
+                if (contentType.isNotBlank() && !contentType.startsWith("image/", ignoreCase = true)) {
+                    return null
+                }
                 conn.inputStream.use { it.readBytes() }
             } else {
                 null
