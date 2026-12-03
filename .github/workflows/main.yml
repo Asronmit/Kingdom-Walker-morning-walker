@@ -1,197 +1,197 @@
 
-name: Build Kingdom Walker APK - Latest
+name: Build Kingdom Walker APK
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - main
-  workflow_dispatch:
 
 permissions:
   contents: read
 
-concurrency:
-  group: kingdom-walker-build
-  cancel-in-progress: true
-
 jobs:
   build:
-    name: Build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+
+    env:
+      FIREBASE_PROJECT_ID: kingdom-walker-dc2e9
+      ANDROID_PACKAGE_NAME: com.aistudio.stepkingdom.rkvmqz
 
     steps:
-      - name: Checkout Source Code
-        uses: actions/checkout@v5
+      - name: Checkout Repository
+        uses: actions/checkout@v4
 
       - name: Setup Java 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
-      - name: Verify Android SDK
-        run: |
-          echo "Android SDK: $ANDROID_HOME"
-          ls "$ANDROID_HOME/platforms"
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
       - name: Configure Android SDK
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
 
-      - name: Configure Debug Keystore
+      - name: Restore Permanent Signing Keystore
         env:
-          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          mkdir -p "$HOME/.android"
-
-          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" \
-              | base64 --decode \
-              > "$HOME/.android/debug.keystore"
-
-            echo "Using permanent debug keystore"
-
-          else
-
-            if [ ! -f "$HOME/.android/debug.keystore" ]; then
-
-              keytool -genkeypair \
-                -keystore "$HOME/.android/debug.keystore" \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-
-            fi
-
-            echo "::warning::Using temporary debug keystore"
-
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing"
+            exit 1
           fi
 
+          mkdir -p "$HOME/.android"
+
+          printf '%s' "$KEYSTORE_BASE64" \
+            | base64 --decode > "$HOME/.android/debug.keystore"
+
           cp "$HOME/.android/debug.keystore" \
-             "$GITHUB_WORKSPACE/debug.keystore"
+            "$GITHUB_WORKSPACE/debug.keystore"
 
-          echo "Debug keystore configured successfully"
+          echo "Permanent keystore restored successfully"
 
-      - name: Display SHA Fingerprints
+      - name: Display SHA-1 and SHA-256 Fingerprints
         run: |
-          echo "========================================"
-          echo "FIREBASE CERTIFICATE FINGERPRINTS"
-          echo "========================================"
-
           keytool -list -v \
             -keystore "$GITHUB_WORKSPACE/debug.keystore" \
-            -storepass android \
             -alias androiddebugkey \
-            | grep -E "SHA1:|SHA256:"
+            -storepass android
 
-          echo "========================================"
-
-      - name: Setup Firebase Configuration
+      - name: Configure Firebase
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           mkdir -p app
 
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-
             printf '%s' "$GOOGLE_SERVICES_JSON" \
               > app/google-services.json
-
-          elif [ -f "app/google-services.json" ]; then
-
-            echo "Using existing Firebase configuration"
-
-          else
-
-            echo "::error::GOOGLE_SERVICES_JSON secret is missing"
+          elif [ ! -f app/google-services.json ]; then
+            echo "::error::google-services.json is missing"
             exit 1
-
           fi
 
-          python3 -m json.tool app/google-services.json > /dev/null
-
-          echo "Firebase configuration successful"
-
-      - name: Validate Firebase Project and Package
+      - name: Validate Firebase Configuration
         run: |
-          python3 - <<'PY'
+          python3 <<'PY'
           import json
+          import os
 
           with open("app/google-services.json") as f:
               data = json.load(f)
 
-          expected_project = "kingdom-walker-dc2e9"
-          expected_package = "com.aistudio.stepkingdom.rkvmqz"
-
-          project = data.get("project_info", {}).get("project_id")
-
-          clients = [
-              client for client in data.get("client", [])
-              if client.get("client_info", {})
-              .get("android_client_info", {})
-              .get("package_name") == expected_package
-          ]
+          project = data["project_info"]["project_id"]
+          expected_project = os.environ["FIREBASE_PROJECT_ID"]
+          expected_package = os.environ["ANDROID_PACKAGE_NAME"]
 
           if project != expected_project:
-              raise SystemExit("ERROR: Firebase project ID mismatch")
+              raise SystemExit(
+                  f"Wrong Firebase project: {project}"
+              )
 
-          if not clients:
-              raise SystemExit("ERROR: Firebase package name mismatch")
+          clients = data.get("client", [])
 
-          print("Firebase project validated successfully")
-          print("Android package validated successfully")
+          matching = [
+              c for c in clients
+              if c.get("client_info", {})
+                  .get("android_client_info", {})
+                  .get("package_name") == expected_package
+          ]
+
+          if not matching:
+              raise SystemExit(
+                  "Firebase Android package name does not match"
+              )
 
           web_clients = [
-              oauth for client in clients
+              oauth
+              for client in matching
               for oauth in client.get("oauth_client", [])
               if oauth.get("client_type") == 3
-              and oauth.get("client_id")
           ]
 
           if not web_clients:
               raise SystemExit(
-                  "ERROR: Google OAuth web client missing. "
-                  "Enable Google Sign-In in Firebase and download "
-                  "a fresh google-services.json file."
+                  "Web OAuth client missing. Enable Google Sign-In "
+                  "and download updated google-services.json."
               )
 
-          print("Google OAuth web client validated successfully")
+          print("Firebase project verified")
+          print("Android package verified")
+          print("Web OAuth client verified")
           PY
 
-      - name: Setup Gradle 9.3.1
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.3.1'
-
-      - name: Verify Gradle Version
-        run: gradle --version
-
-      - name: Generate Firebase Resources
+      - name: Grant Gradle Permission
         run: |
-          gradle :app:processDebugGoogleServices --stacktrace
-
-      - name: Validate Debug Signing
-        run: |
-          gradle :app:validateSigningDebug --stacktrace
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+          fi
 
       - name: Build Debug APK
         run: |
-          gradle :app:assembleDebug --stacktrace
+          if [ -f gradlew ]; then
+            ./gradlew clean assembleDebug --stacktrace
+          else
+            gradle clean assembleDebug --stacktrace
+          fi
 
-      - name: Verify Generated APK
+      - name: Verify APK Signing Certificate
         run: |
-          ls -lh app/build/outputs/apk/debug/
+          APK=$(find app/build/outputs/apk/debug \
+            -name "*.apk" | head -n 1)
 
-      - name: Upload APK
+          if [ -z "$APK" ]; then
+            echo "::error::APK not found"
+            exit 1
+          fi
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" \
+            -name apksigner | sort -V | tail -n 1)
+
+          "$APKSIGNER" verify --print-certs "$APK"
+
+          EXPECTED=$(keytool -list -v \
+            -keystore "$GITHUB_WORKSPACE/debug.keystore" \
+            -alias androiddebugkey \
+            -storepass android \
+            | grep "SHA1:" | awk '{print $2}' \
+            | tr -d ':' | tr '[:upper:]' '[:lower:]')
+
+          ACTUAL=$("$APKSIGNER" verify --print-certs "$APK" \
+            | grep "certificate SHA-1 digest:" \
+            | head -n 1 | awk '{print $NF}' \
+            | tr -d ':' | tr '[:upper:]' '[:lower:]')
+
+          if [ -z "$EXPECTED" ] || [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "::error::APK signing fingerprint mismatch"
+            exit 1
+          fi
+
+          echo "APK signing certificate verified successfully"
+
+      - name: Prepare APK
+        run: |
+          mkdir -p release
+
+          APK=$(find app/build/outputs/apk/debug \
+            -name "*.apk" | head -n 1)
+
+          cp "$APK" release/Kingdom-Walker.apk
+
+      - name: Upload Kingdom Walker APK
         uses: actions/upload-artifact@v4
         with:
           name: Kingdom-Walker-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: release/Kingdom-Walker.apk
           retention-days: 30
           if-no-files-found: error
