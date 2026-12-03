@@ -12,50 +12,138 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
 
     env:
       FIREBASE_PROJECT_ID: kingdom-walker-dc2e9
       ANDROID_PACKAGE_NAME: com.aistudio.stepkingdom.rkvmqz
+      GRADLE_VERSION: '9.3.1'
+      ANDROID_BUILD_TOOLS: '36.0.0'
 
     steps:
-      # 1. Checkout repository
-      - name: Checkout Repository
-        uses: actions/checkout@v4
 
-      # 2. Setup Java
+      # ==========================================
+      # 1. Checkout Repository
+      # ==========================================
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      # ==========================================
+      # 2. Setup Java 17
+      # ==========================================
       - name: Setup Java 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
-      # 3. Setup Android SDK
-      # Legacy tools package removed
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: 'yes'
-          log-accepted-android-sdk-licenses: 'false'
-          packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
+      # ==========================================
+      # 3. Verify Android SDK
+      # ==========================================
+      - name: Verify Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
 
-      # 4. Setup Gradle
+          echo "Java version:"
+          java -version
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+
+          echo "Android SDK: $SDK_ROOT"
+
+          if [ ! -d "$SDK_ROOT" ]; then
+            echo "::error::Android SDK directory not found"
+            exit 1
+          fi
+
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" \
+              -type f -name sdkmanager | sort -V | tail -n 1)
+          fi
+
+          if [ -z "$SDKMANAGER" ] || [ ! -x "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager not found"
+            exit 1
+          fi
+
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+
+          echo "$(dirname "$SDKMANAGER")" >> "$GITHUB_PATH"
+
+          "$SDKMANAGER" --version
+
+      # ==========================================
+      # 4. Accept Android SDK Licenses
+      # ==========================================
+      - name: Accept Android SDK Licenses
+        shell: bash
+        run: |
+          set +o pipefail
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" --licenses
+
+          RESULT=${PIPESTATUS[1]}
+          set -o pipefail
+
+          if [ "$RESULT" -ne 0 ]; then
+            echo "::error::Android SDK license acceptance failed"
+            exit "$RESULT"
+          fi
+
+      # ==========================================
+      # 5. Install Required Android SDK Packages
+      # No deprecated tools package
+      # ==========================================
+      - name: Install Android SDK Packages
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" \
+            --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "platforms;android-36.1" \
+            "build-tools;36.0.0"
+
+          echo "Android SDK installation completed"
+
+          ls -la "$ANDROID_HOME/platforms"
+          ls -la "$ANDROID_HOME/build-tools"
+
+      # ==========================================
+      # 6. Configure Android SDK Path
+      # ==========================================
+      - name: Configure Android SDK Path
+        run: |
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          cat local.properties
+
+      # ==========================================
+      # 7. Setup Gradle
+      # ==========================================
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '9.3.1'
 
-      # 5. Configure Android SDK path
-      - name: Configure Android SDK
-        run: |
-          echo "sdk.dir=$ANDROID_HOME" > local.properties
-
-      # 6. Restore permanent signing keystore
+      # ==========================================
+      # 8. Restore Permanent Signing Keystore
+      # ==========================================
       - name: Restore Permanent Signing Keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        shell: bash
         run: |
+          set -euo pipefail
+
           if [ -z "$KEYSTORE_BASE64" ]; then
             echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing"
             exit 1
@@ -74,19 +162,29 @@ jobs:
 
           echo "Permanent keystore restored successfully"
 
-      # 7. Display SHA-1 and SHA-256
+      # ==========================================
+      # 9. Display SHA-1 and SHA-256
+      # ==========================================
       - name: Display SHA-1 and SHA-256 Fingerprints
+        shell: bash
         run: |
+          set -euo pipefail
+
           keytool -list -v \
             -keystore "$GITHUB_WORKSPACE/debug.keystore" \
             -alias androiddebugkey \
             -storepass android
 
-      # 8. Configure Firebase
+      # ==========================================
+      # 10. Configure Firebase
+      # ==========================================
       - name: Configure Firebase
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        shell: bash
         run: |
+          set -euo pipefail
+
           mkdir -p app
 
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
@@ -99,8 +197,11 @@ jobs:
 
           echo "Firebase configuration file is available"
 
-      # 9. Validate Firebase configuration
+      # ==========================================
+      # 11. Validate Firebase Configuration
+      # ==========================================
       - name: Validate Firebase Configuration
+        shell: bash
         run: |
           python3 <<'PY'
           import json
@@ -109,13 +210,15 @@ jobs:
           with open("app/google-services.json") as f:
               data = json.load(f)
 
-          project = data["project_info"]["project_id"]
           expected_project = os.environ["FIREBASE_PROJECT_ID"]
           expected_package = os.environ["ANDROID_PACKAGE_NAME"]
 
+          project = data.get("project_info", {}).get("project_id")
+
           if project != expected_project:
               raise SystemExit(
-                  f"Wrong Firebase project: {project}"
+                  f"Wrong Firebase project: {project}. "
+                  f"Expected: {expected_project}"
               )
 
           clients = data.get("client", [])
@@ -129,7 +232,8 @@ jobs:
 
           if not matching:
               raise SystemExit(
-                  "Firebase Android package name does not match"
+                  f"Firebase package mismatch. "
+                  f"Expected: {expected_package}"
               )
 
           web_clients = [
@@ -141,8 +245,9 @@ jobs:
 
           if not web_clients:
               raise SystemExit(
-                  "Web OAuth client missing. Enable Google Sign-In "
-                  "and download updated google-services.json."
+                  "Web OAuth client missing. "
+                  "Enable Google Sign-In in Firebase and "
+                  "download updated google-services.json."
               )
 
           print("Firebase project verified")
@@ -150,19 +255,36 @@ jobs:
           print("Web OAuth client verified")
           PY
 
-      # 10. Grant Gradle permission
+      # ==========================================
+      # 12. Grant Gradle Execution Permission
+      # ==========================================
       - name: Grant Gradle Permission
         run: |
           if [ -f gradlew ]; then
             chmod +x gradlew
           fi
 
-      # 11. Display build environment
+      # ==========================================
+      # 13. Verify Build Environment
+      # ==========================================
       - name: Verify Build Environment
+        shell: bash
         run: |
+          set -euo pipefail
+
+          echo "Java:"
           java -version
-          echo "Android SDK: $ANDROID_HOME"
-          sdkmanager --list_installed
+
+          echo "Android SDK:"
+          echo "$ANDROID_HOME"
+
+          echo "Installed Android platforms:"
+          ls "$ANDROID_HOME/platforms"
+
+          echo "Installed Android build tools:"
+          ls "$ANDROID_HOME/build-tools"
+
+          echo "Gradle version:"
 
           if [ -f gradlew ]; then
             ./gradlew --version
@@ -170,46 +292,75 @@ jobs:
             gradle --version
           fi
 
-      # 12. Build APK
+      # ==========================================
+      # 14. Build Kingdom Walker APK
+      # ==========================================
       - name: Build Debug APK
+        shell: bash
         run: |
+          set -euo pipefail
+
+          mkdir -p build-logs
+
           if [ -f gradlew ]; then
-            ./gradlew clean assembleDebug --stacktrace --no-daemon
+            ./gradlew clean assembleDebug \
+              --stacktrace \
+              --info \
+              --no-daemon \
+              --console=plain \
+              2>&1 | tee build-logs/gradle-build.log
           else
-            gradle clean assembleDebug --stacktrace --no-daemon
+            gradle clean assembleDebug \
+              --stacktrace \
+              --info \
+              --no-daemon \
+              --console=plain \
+              2>&1 | tee build-logs/gradle-build.log
           fi
 
-      # 13. Verify APK signing certificate
+      # ==========================================
+      # 15. Verify APK Signing Certificate
+      # ==========================================
       - name: Verify APK Signing Certificate
+        shell: bash
         run: |
+          set -euo pipefail
+
           APK=$(find app/build/outputs/apk/debug \
-            -name "*.apk" | head -n 1)
+            -type f -name "*.apk" -print -quit)
 
           if [ -z "$APK" ]; then
             echo "::error::APK not found"
             exit 1
           fi
 
-          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          APKSIGNER="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS/apksigner"
 
           if [ ! -x "$APKSIGNER" ]; then
             echo "::error::apksigner not found"
             exit 1
           fi
 
-          "$APKSIGNER" verify --print-certs "$APK"
+          mkdir -p build-logs
+
+          "$APKSIGNER" verify --print-certs "$APK" \
+            | tee build-logs/apk-certificate.txt
 
           EXPECTED=$(keytool -list -v \
             -keystore "$GITHUB_WORKSPACE/debug.keystore" \
             -alias androiddebugkey \
             -storepass android \
-            | grep "SHA1:" | awk '{print $2}' \
-            | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            | grep "SHA1:" \
+            | awk '{print $2}' \
+            | tr -d ':' \
+            | tr '[:upper:]' '[:lower:]')
 
-          ACTUAL=$("$APKSIGNER" verify --print-certs "$APK" \
-            | grep "certificate SHA-1 digest:" \
-            | head -n 1 | awk '{print $NF}' \
-            | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          ACTUAL=$(grep "certificate SHA-1 digest:" \
+            build-logs/apk-certificate.txt \
+            | head -n 1 \
+            | awk '{print $NF}' \
+            | tr -d ':' \
+            | tr '[:upper:]' '[:lower:]')
 
           echo "Expected SHA-1: $EXPECTED"
           echo "Actual APK SHA-1: $ACTUAL"
@@ -221,13 +372,25 @@ jobs:
 
           echo "APK signing certificate verified successfully"
 
-      # 14. Prepare APK
-      - name: Prepare APK
+          {
+            echo "## APK Signing Certificate"
+            echo '```text'
+            cat build-logs/apk-certificate.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # ==========================================
+      # 16. Prepare Final APK
+      # ==========================================
+      - name: Prepare Final APK
+        shell: bash
         run: |
+          set -euo pipefail
+
           mkdir -p release
 
           APK=$(find app/build/outputs/apk/debug \
-            -name "*.apk" | head -n 1)
+            -type f -name "*.apk" -print -quit)
 
           if [ -z "$APK" ]; then
             echo "::error::APK file not found"
@@ -238,7 +401,9 @@ jobs:
 
           ls -lh release/Kingdom-Walker.apk
 
-      # 15. Upload APK
+      # ==========================================
+      # 17. Upload APK
+      # ==========================================
       - name: Upload Kingdom Walker APK
         uses: actions/upload-artifact@v4
         with:
@@ -247,7 +412,38 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-      # 16. Remove temporary signing files
+      # ==========================================
+      # 18. Upload Build Logs Even On Failure
+      # ==========================================
+      - name: Upload Build Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kingdom-Walker-Build-Logs
+          path: build-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      # ==========================================
+      # 19. Build Failure Summary
+      # ==========================================
+      - name: Build Failure Summary
+        if: failure()
+        shell: bash
+        run: |
+          echo "## Kingdom Walker Build Failed" >> "$GITHUB_STEP_SUMMARY"
+
+          if [ -f build-logs/gradle-build.log ]; then
+            echo "Last 80 lines of Gradle output:"
+            tail -n 80 build-logs/gradle-build.log
+          else
+            echo "Build failed before Gradle compilation."
+            echo "Check the failed SDK, Firebase or keystore step."
+          fi
+
+      # ==========================================
+      # 20. Cleanup Sensitive Signing Files
+      # ==========================================
       - name: Cleanup Signing Files
         if: always()
         run: |
