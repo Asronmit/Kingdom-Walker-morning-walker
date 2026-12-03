@@ -130,7 +130,7 @@ jobs:
       # 7. Setup Gradle
       # ==========================================
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '9.3.1'
 
@@ -139,20 +139,36 @@ jobs:
       # ==========================================
       - name: Restore Permanent Signing Keystore
         env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         shell: bash
         run: |
           set -euo pipefail
 
-          if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing"
-            exit 1
-          fi
-
           mkdir -p "$HOME/.android"
 
-          printf '%s' "$KEYSTORE_BASE64" \
-            | base64 --decode > "$HOME/.android/debug.keystore"
+          KEYSTORE_B64="${ANDROID_KEYSTORE_BASE64:-${DEBUG_KEYSTORE_BASE64:-}}"
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' \
+              | base64 --decode > "$HOME/.android/debug.keystore"
+            echo "Permanent keystore restored from GitHub Secret"
+          elif [ -f "$GITHUB_WORKSPACE/debug.keystore.base64" ]; then
+            tr -d '[:space:]' < "$GITHUB_WORKSPACE/debug.keystore.base64" \
+              | base64 --decode > "$HOME/.android/debug.keystore"
+            echo "Permanent keystore restored from repository debug.keystore.base64"
+          else
+            echo "::warning::ANDROID_KEYSTORE_BASE64 and DEBUG_KEYSTORE_BASE64 secrets are not set; generating a debug keystore."
+            keytool -genkeypair \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
 
           cp "$HOME/.android/debug.keystore" \
             "$GITHUB_WORKSPACE/debug.keystore"
@@ -160,7 +176,7 @@ jobs:
           chmod 600 "$HOME/.android/debug.keystore"
           chmod 600 "$GITHUB_WORKSPACE/debug.keystore"
 
-          echo "Permanent keystore restored successfully"
+          echo "Signing keystore configured successfully"
 
       # ==========================================
       # 9. Display SHA-1 and SHA-256
@@ -405,7 +421,7 @@ jobs:
       # 17. Upload APK
       # ==========================================
       - name: Upload Kingdom Walker APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Kingdom-Walker-APK
           path: release/Kingdom-Walker.apk
@@ -417,7 +433,7 @@ jobs:
       # ==========================================
       - name: Upload Build Logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: Kingdom-Walker-Build-Logs
           path: build-logs/
