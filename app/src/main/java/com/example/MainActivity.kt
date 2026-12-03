@@ -53,7 +53,6 @@ import com.example.data.remote.StepKingdomRepository
 import com.example.data.remote.authStateFlow
 import com.example.data.remote.performSignOut
 import com.example.monetization.AdMobBannerSlot
-import com.example.monetization.AdMobManager
 import com.example.monetization.RewardedAdController
 import com.example.monetization.SubscriptionBillingManager
 import com.example.ui.components.AppTab
@@ -95,7 +94,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         AppCheckInitializer.install(this)
-        AdMobManager.initialize(this)
         setContent {
             StepKingdomRoot()
         }
@@ -258,9 +256,10 @@ private fun AuthenticatedStepKingdomApp(
     var showProUpgradeDialog by remember { mutableStateOf(false) }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(snackbarMessage) {
+    val hasActiveProfile = (profileState as? UiState.Success)?.data != null
+    LaunchedEffect(snackbarMessage, hasActiveProfile) {
         val msg = snackbarMessage
-        if (msg != null) {
+        if (msg != null && hasActiveProfile) {
             snackbarHostState.showSnackbar(msg)
             viewModel.consumeSnackbar()
         }
@@ -283,14 +282,34 @@ private fun AuthenticatedStepKingdomApp(
         }
 
         is UiState.Error -> {
+            val isPermissionDenied = pState.message.contains("PERMISSION_DENIED", ignoreCase = true)
             Box(
                 modifier = Modifier.fillMaxSize().background(MidnightNavy).padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Could not connect to your Kingdom", style = MaterialTheme.typography.titleLarge, color = RoyalGold)
+                    Text(
+                        text = "Could not connect to your Kingdom",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = RoyalGold,
+                        textAlign = TextAlign.Center
+                    )
                     Spacer(Modifier.height(8.dp))
-                    Text(pState.message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = pState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    if (isPermissionDenied) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = "Publish this project's firestore.rules in Firebase Console → kingdom-walker-dc2e9 → Firestore Database → Rules, then retry.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RoyalGold.copy(alpha = 0.9f),
+                            textAlign = TextAlign.Center
+                        )
+                    }
                     Spacer(Modifier.height(16.dp))
                     Button(onClick = { performSignOut(credentialManager, scope) }) {
                         Text("Sign Out & Retry")
@@ -342,6 +361,8 @@ private fun AuthenticatedStepKingdomApp(
                         defaultEmail = defaultEmail,
                         defaultPhoneNumber = defaultPhoneNumber,
                         isBusy = isBusy,
+                        errorMessage = snackbarMessage,
+                        onSignOut = { performSignOut(credentialManager, scope) },
                         onCreateKingdom = { fullName, kingdomName, phone, avatarId, bannerColor, bannerEmblem, city, state, country ->
                             viewModel.createProfileAndKingdom(
                                 fullName = fullName,

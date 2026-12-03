@@ -27,13 +27,22 @@ object AppCheckInitializer {
                 Log.w(TAG, "FirebaseApp is not configured (missing app/google-services.json); skipping App Check.")
                 return
             }
-            val factory: AppCheckProviderFactory = if (BuildConfig.DEBUG) {
-                loadDebugProviderFactoryOrFallback()
+            if (BuildConfig.DEBUG) {
+                val configuredDebugToken = runCatching {
+                    System.getProperty("firebase.appcheck.debug.secret")
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                if (configuredDebugToken != null) {
+                    val factory = loadDebugProviderFactoryOrFallback()
+                    Firebase.appCheck.installAppCheckProviderFactory(factory)
+                    Log.i(TAG, "Firebase App Check debug provider installed")
+                } else {
+                    Log.i(TAG, "Debug build without registered App Check debug token; skipping App Check provider installation so Auth/Firestore work cleanly.")
+                }
             } else {
-                PlayIntegrityAppCheckProviderFactory.getInstance()
+                val factory = PlayIntegrityAppCheckProviderFactory.getInstance()
+                Firebase.appCheck.installAppCheckProviderFactory(factory)
+                Log.i(TAG, "Firebase App Check installed (PlayIntegrityAppCheckProviderFactory)")
             }
-            Firebase.appCheck.installAppCheckProviderFactory(factory)
-            Log.i(TAG, "Firebase App Check installed (${factory.javaClass.simpleName})")
         }.onFailure { err ->
             Log.w(TAG, "Firebase App Check initialization skipped: ${err.message}")
         }

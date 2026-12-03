@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,10 +24,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
@@ -36,10 +42,15 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sms
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -63,8 +74,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -127,6 +140,7 @@ fun AuthScreen(
     var registerFullName by remember { mutableStateOf("") }
     var emailInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var phoneDigits by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
 
@@ -140,6 +154,7 @@ fun AuthScreen(
     var isGoogleLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var statusMessage by remember { mutableStateOf<String?>(null) }
+    var sha1MismatchValue by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         delay(250L)
@@ -184,6 +199,7 @@ fun AuthScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
+                .imePadding()
                 .navigationBarsPadding(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
@@ -256,6 +272,7 @@ fun AuthScreen(
                                 authMethod = AuthMethodMode.GOOGLE
                                 errorMessage = null
                                 statusMessage = null
+                                sha1MismatchValue = null
                             },
                             modifier = Modifier.weight(1f),
                             testTag = "auth_tab_google"
@@ -267,6 +284,7 @@ fun AuthScreen(
                                 authMethod = AuthMethodMode.EMAIL
                                 errorMessage = null
                                 statusMessage = null
+                                sha1MismatchValue = null
                             },
                             modifier = Modifier.weight(1f),
                             testTag = "auth_tab_email"
@@ -278,6 +296,7 @@ fun AuthScreen(
                                 authMethod = AuthMethodMode.PHONE_OTP
                                 errorMessage = null
                                 statusMessage = null
+                                sha1MismatchValue = null
                             },
                             modifier = Modifier.weight(1f),
                             testTag = "auth_tab_phone"
@@ -313,6 +332,8 @@ fun AuthScreen(
                                 enabled = !isGoogleLoading,
                                 onClick = {
                                     errorMessage = null
+                                    statusMessage = null
+                                    sha1MismatchValue = null
                                     isGoogleLoading = true
                                     onGoogleSignInClicked(
                                         context = context,
@@ -328,6 +349,9 @@ fun AuthScreen(
                                         scope = scope,
                                         onAuthCancelled = {
                                             isGoogleLoading = false
+                                        },
+                                        onSha1Mismatch = { sha1 ->
+                                            sha1MismatchValue = sha1
                                         }
                                     )
                                 },
@@ -339,6 +363,8 @@ fun AuthScreen(
                             TextButton(
                                 onClick = {
                                     errorMessage = null
+                                    statusMessage = null
+                                    sha1MismatchValue = null
                                     isGoogleLoading = true
                                     startGoogleBrowserSignIn(
                                         context = context,
@@ -349,6 +375,9 @@ fun AuthScreen(
                                         onAuthError = { msg ->
                                             isGoogleLoading = false
                                             errorMessage = msg
+                                        },
+                                        onSha1Mismatch = { sha1 ->
+                                            sha1MismatchValue = sha1
                                         }
                                     )
                                 },
@@ -421,6 +450,43 @@ fun AuthScreen(
                                 Spacer(Modifier.height(10.dp))
                             }
 
+                            fun submitEmailAuth() {
+                                if (isEmailLoading) return
+                                errorMessage = null
+                                statusMessage = null
+                                isEmailLoading = true
+                                if (authTab == AuthTabMode.LOGIN) {
+                                    signInWithEmail(
+                                        email = emailInput,
+                                        password = passwordInput,
+                                        scope = scope,
+                                        onAuthSuccess = {
+                                            isEmailLoading = false
+                                            onAuthSuccess()
+                                        },
+                                        onAuthError = { msg ->
+                                            isEmailLoading = false
+                                            errorMessage = msg
+                                        }
+                                    )
+                                } else {
+                                    registerWithEmail(
+                                        fullName = registerFullName,
+                                        email = emailInput,
+                                        password = passwordInput,
+                                        scope = scope,
+                                        onAuthSuccess = {
+                                            isEmailLoading = false
+                                            onAuthSuccess()
+                                        },
+                                        onAuthError = { msg ->
+                                            isEmailLoading = false
+                                            errorMessage = msg
+                                        }
+                                    )
+                                }
+                            }
+
                             OutlinedTextField(
                                 value = emailInput,
                                 onValueChange = { emailInput = it; errorMessage = null },
@@ -428,7 +494,10 @@ fun AuthScreen(
                                 leadingIcon = {
                                     Icon(Icons.Filled.Email, contentDescription = null, tint = NeonCyan)
                                 },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Email,
+                                    imeAction = ImeAction.Next
+                                ),
                                 singleLine = true,
                                 colors = fieldColors,
                                 shape = RoundedCornerShape(14.dp),
@@ -440,12 +509,25 @@ fun AuthScreen(
                             OutlinedTextField(
                                 value = passwordInput,
                                 onValueChange = { passwordInput = it; errorMessage = null },
-                                label = { Text("Password") },
+                                label = { Text(if (authTab == AuthTabMode.REGISTER) "Password (min. 6 characters)" else "Password") },
                                 leadingIcon = {
                                     Icon(Icons.Filled.Lock, contentDescription = null, tint = RoyalGold)
                                 },
-                                visualTransformation = PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                trailingIcon = {
+                                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                        Icon(
+                                            imageVector = if (passwordVisible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                            contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                            tint = Color(0xFFA7B7D4)
+                                        )
+                                    }
+                                },
+                                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                keyboardActions = KeyboardActions(onDone = { submitEmailAuth() }),
                                 singleLine = true,
                                 colors = fieldColors,
                                 shape = RoundedCornerShape(14.dp),
@@ -488,41 +570,7 @@ fun AuthScreen(
                                 icon = Icons.Filled.Login,
                                 loading = isEmailLoading,
                                 enabled = !isEmailLoading,
-                                onClick = {
-                                    errorMessage = null
-                                    statusMessage = null
-                                    isEmailLoading = true
-                                    if (authTab == AuthTabMode.LOGIN) {
-                                        signInWithEmail(
-                                            email = emailInput,
-                                            password = passwordInput,
-                                            scope = scope,
-                                            onAuthSuccess = {
-                                                isEmailLoading = false
-                                                onAuthSuccess()
-                                            },
-                                            onAuthError = { msg ->
-                                                isEmailLoading = false
-                                                errorMessage = msg
-                                            }
-                                        )
-                                    } else {
-                                        registerWithEmail(
-                                            fullName = registerFullName,
-                                            email = emailInput,
-                                            password = passwordInput,
-                                            scope = scope,
-                                            onAuthSuccess = {
-                                                isEmailLoading = false
-                                                onAuthSuccess()
-                                            },
-                                            onAuthError = { msg ->
-                                                isEmailLoading = false
-                                                errorMessage = msg
-                                            }
-                                        )
-                                    }
-                                },
+                                onClick = { submitEmailAuth() },
                                 modifier = Modifier.fillMaxWidth(),
                                 testTag = "email_auth_submit_button"
                             )
@@ -801,12 +849,65 @@ fun AuthScreen(
                             border = BorderStroke(1.dp, DangerCrimson.copy(alpha = 0.55f)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(
-                                text = errorMessage ?: "",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFFFB4BE),
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = errorMessage ?: "",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFFFB4BE)
+                                )
+                                val mismatchSha1 = sha1MismatchValue
+                                if (mismatchSha1 != null) {
+                                    Spacer(Modifier.height(10.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                clipboard?.setPrimaryClip(ClipData.newPlainText("Firebase SHA-1", mismatchSha1))
+                                                statusMessage = "SHA-1 copied! Paste it in Firebase Console → Project Settings → Android App."
+                                            },
+                                            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.7f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalGold),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("copy_sha1_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.ContentCopy,
+                                                contentDescription = "Copy SHA-1 fingerprint",
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Copy SHA-1", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                authMethod = AuthMethodMode.EMAIL
+                                                errorMessage = null
+                                                statusMessage = null
+                                                sha1MismatchValue = null
+                                            },
+                                            border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.7f)),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("switch_to_email_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Email,
+                                                contentDescription = "Use Email Sign-In",
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Use Email", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -871,6 +972,8 @@ fun KingdomSetupScreen(
     defaultEmail: String?,
     defaultPhoneNumber: String? = null,
     isBusy: Boolean,
+    errorMessage: String? = null,
+    onSignOut: () -> Unit = {},
     onCreateKingdom: (
         fullName: String,
         kingdomName: String,
@@ -1014,9 +1117,22 @@ fun KingdomSetupScreen(
                 }
             }
 
-            if (validationError != null) {
+            val displayError = validationError ?: errorMessage
+            if (!displayError.isNullOrBlank()) {
                 Spacer(Modifier.height(10.dp))
-                Text(validationError ?: "", color = DangerCrimson, style = MaterialTheme.typography.bodySmall)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = DangerCrimson.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, DangerCrimson.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = displayError,
+                        color = Color(0xFFFFB4BE),
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
             }
 
             Spacer(Modifier.height(20.dp))
@@ -1045,6 +1161,13 @@ fun KingdomSetupScreen(
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "found_kingdom_submit_btn"
             )
+            Spacer(Modifier.height(8.dp))
+            TextButton(
+                onClick = onSignOut,
+                modifier = Modifier.fillMaxWidth().testTag("setup_sign_out_btn")
+            ) {
+                Text("Sign Out & Switch Account", color = NeonCyan, style = MaterialTheme.typography.labelMedium)
+            }
         }
     }
 }

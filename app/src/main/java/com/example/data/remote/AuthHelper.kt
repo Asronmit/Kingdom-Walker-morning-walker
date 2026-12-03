@@ -3,10 +3,12 @@ package com.example.data.remote
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.util.Log
+import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -19,11 +21,15 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.FirebaseException
+import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseAuthMissingActivityForRecaptchaException
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.FirebaseAuthWeakPasswordException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.OAuthProvider
@@ -111,7 +117,8 @@ fun onGoogleSignInClicked(
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {},
-    onNoDeviceAccount: () -> Unit = {}
+    onNoDeviceAccount: () -> Unit = {},
+    onSha1Mismatch: (String?) -> Unit = {}
 ) {
     val clientId = resolveDefaultWebClientId(context) ?: run {
         onAuthError("Google Sign-In configuration missing: add kingdom-walker-dc2e9 google-services.json with a Web OAuth client.")
@@ -177,7 +184,8 @@ fun onGoogleSignInClicked(
             startGoogleBrowserSignIn(
                 context = context,
                 onAuthSuccess = onAuthSuccess,
-                onAuthError = onAuthError
+                onAuthError = onAuthError,
+                onSha1Mismatch = onSha1Mismatch
             )
         } catch (e: Exception) {
             Log.w("Auth", "Native Google Sign-In failed (${e.message}); falling back to Firebase Web Google OAuth for APK compatibility", e)
@@ -186,10 +194,28 @@ fun onGoogleSignInClicked(
                 onAuthSuccess = onAuthSuccess,
                 onAuthError = { browserErr ->
                     onAuthError(browserErr.ifBlank { e.localizedMessage ?: "Sign-in failed. Please try again." })
-                }
+                },
+                onSha1Mismatch = onSha1Mismatch
             )
         }
     }
+}
+
+@Suppress("DEPRECATION")
+fun getAppSigningSha1(context: Context): String? {
+    return runCatching {
+        val pm = context.packageManager
+        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            info.signingInfo?.apkContentsSigners
+        } else {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            info.signatures
+        }
+        val certBytes = signatures?.firstOrNull()?.toByteArray() ?: return null
+        val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+        digest.joinToString(":") { "%02X".format(it) }
+    }.getOrNull()
 }
 
 /**
@@ -199,7 +225,8 @@ fun onGoogleSignInClicked(
 fun startGoogleBrowserSignIn(
     context: Context,
     onAuthSuccess: () -> Unit,
-    onAuthError: (String) -> Unit
+    onAuthError: (String) -> Unit,
+    onSha1Mismatch: (String?) -> Unit = {}
 ) {
     val activity = context as? Activity
     if (activity == null) {
@@ -214,11 +241,24 @@ fun startGoogleBrowserSignIn(
     task.addOnSuccessListener {
         onAuthSuccess()
     }.addOnFailureListener { e ->
-        Log.e("Auth", "Google Browser OAuth failed", e)
-        onAuthError(
-            e.localizedMessage
-                ?: "Could not complete browser sign-in. Double-check your Google email address or add a Google account in device Settings."
-        )
+        val raw = e.localizedMessage.orEmpty()
+        val isCertHashError = raw.contains("certificate hash", ignoreCase = true) ||
+            raw.contains("INVALID_CERT_HASH", ignoreCase = true) ||
+            (e as? FirebaseAuthException)?.errorCode?.contains("CERT_HASH", ignoreCase = true) == true
+        if (isCertHashError) {
+            Log.w("Auth", "Google OAuth requires SHA-1 registration in Firebase Console (INVALID_CERT_HASH)")
+            val sha1 = getAppSigningSha1(context)
+            onSha1Mismatch(sha1)
+            val shaNote = if (sha1 != null) " Add this build's SHA-1 ($sha1) in Firebase Console → kingdom-walker-dc2e9 → Project Settings → Android App → Add fingerprint, or tap Use Email below." else " Add this build's SHA-1 fingerprint in Firebase Console → kingdom-walker-dc2e9 → Project Settings → Android App, or tap Use Email below."
+            onAuthError("Google Sign-In blocked by Firebase: this preview APK's signing SHA-1 is not registered yet.$shaNote")
+        } else {
+            Log.e("Auth", "Google Browser OAuth failed", e)
+            onAuthError(
+                raw.ifBlank {
+                    "Could not complete browser sign-in. Try the Email tab or add a Google account in device Settings."
+                }
+            )
+        }
     }
 }
 
@@ -254,6 +294,49 @@ fun openFirebasePhoneAuthConsole(context: Context): Boolean {
     }
 }
 
+private fun mapEmailAuthError(e: Exception, isRegister: Boolean): String {
+    Log.e("Auth", "Email ${if (isRegister) "registration" else "sign-in"} failed", e)
+    val raw = e.localizedMessage.orEmpty()
+    if (raw.contains("CONFIGURATION_NOT_FOUND", ignoreCase = true)) {
+        return "Firebase Authentication is not enabled yet for kingdom-walker-dc2e9. Open Firebase Console → Authentication → Get Started and enable Email/Password."
+    }
+    if (raw.contains("API_KEY_ANDROID_APP_BLOCKED", ignoreCase = true) || raw.contains("requests from this Android client application", ignoreCase = true)) {
+        return "This build's SHA-1 certificate is not authorized on your Firebase API key. Add the APK's SHA-1 in Firebase Console → Project Settings."
+    }
+    return when (e) {
+        is FirebaseAuthWeakPasswordException ->
+            e.reason ?: "Password is too weak. Use at least 6 characters."
+        is FirebaseAuthUserCollisionException ->
+            "An account with this email already exists. Switch to Login above or use Forgot Password."
+        is FirebaseAuthInvalidUserException ->
+            when (e.errorCode) {
+                "ERROR_USER_DISABLED" -> "This account has been disabled."
+                else -> "No account found with this email. Switch to Register above to create one."
+            }
+        is FirebaseAuthInvalidCredentialsException ->
+            when (e.errorCode) {
+                "ERROR_INVALID_EMAIL" -> "Please enter a valid email address."
+                else -> "Incorrect email or password. If you are new, switch to Register above."
+            }
+        is FirebaseNetworkException ->
+            "Network error. Check your internet connection and try again."
+        is FirebaseTooManyRequestsException ->
+            "Too many attempts. Please wait a minute and try again, or reset your password."
+        is FirebaseAuthException ->
+            when (e.errorCode) {
+                "ERROR_OPERATION_NOT_ALLOWED" ->
+                    "Email/Password sign-in is disabled in Firebase Console. Enable it in kingdom-walker-dc2e9 → Authentication → Sign-in method → Email/Password."
+                "ERROR_INTERNAL_ERROR" ->
+                    "Firebase Auth returned an internal error. Verify Email/Password is enabled in kingdom-walker-dc2e9 and your internet connection is active. ($raw)"
+                else -> raw.ifBlank { "Authentication failed (${e.errorCode})." }
+            }
+        else -> raw.ifBlank {
+            if (isRegister) "Could not create account. Please try again."
+            else "Could not sign in with email. Please try again."
+        }
+    }
+}
+
 fun signInWithEmail(
     email: String,
     password: String,
@@ -278,12 +361,8 @@ fun signInWithEmail(
             onAuthSuccess()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: FirebaseAuthInvalidCredentialsException) {
-            onAuthError("Incorrect email or password. Please check your credentials.")
-        } catch (e: FirebaseAuthException) {
-            onAuthError(e.localizedMessage ?: "Email sign-in failed (${e.errorCode}).")
         } catch (e: Exception) {
-            onAuthError(e.localizedMessage ?: "Could not sign in with email.")
+            onAuthError(mapEmailAuthError(e, isRegister = false))
         }
     }
 }
@@ -299,32 +378,34 @@ fun registerWithEmail(
     val cleanName = fullName.trim()
     val cleanEmail = email.trim()
     if (cleanName.length < 2) {
-        onAuthError("Please enter your full name.")
+        onAuthError("Please enter your full name (at least 2 characters).")
         return
     }
     if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
         onAuthError("Please enter a valid email address.")
         return
     }
-    if (password.length < 8) {
-        onAuthError("Use a strong password of at least 8 characters.")
+    if (password.length < 6) {
+        onAuthError("Password must be at least 6 characters.")
         return
     }
     scope.launch {
         try {
             withContext(NonCancellable) {
                 val result = Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
-                result.user?.updateProfile(
-                    userProfileChangeRequest { displayName = cleanName }
-                )?.await()
+                runCatching {
+                    result.user?.updateProfile(
+                        userProfileChangeRequest { displayName = cleanName }
+                    )?.await()
+                }.onFailure { err ->
+                    Log.w("Auth", "Could not set displayName after email signup: ${err.message}")
+                }
             }
             onAuthSuccess()
         } catch (e: CancellationException) {
             throw e
-        } catch (e: FirebaseAuthException) {
-            onAuthError(e.localizedMessage ?: "Registration failed (${e.errorCode}).")
         } catch (e: Exception) {
-            onAuthError(e.localizedMessage ?: "Could not create account.")
+            onAuthError(mapEmailAuthError(e, isRegister = true))
         }
     }
 }

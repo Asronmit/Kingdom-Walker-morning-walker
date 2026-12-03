@@ -17,12 +17,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.BuildConfig
 import com.google.android.gms.ads.AdError
+import com.google.android.gms.ads.AdListener
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.AdSize
 import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.FullScreenContentCallback
 import com.google.android.gms.ads.LoadAdError
 import com.google.android.gms.ads.MobileAds
+import com.google.android.gms.ads.RequestConfiguration
 import com.google.android.gms.ads.rewarded.RewardedAd
 import com.google.android.gms.ads.rewarded.RewardedAdLoadCallback
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -52,6 +54,12 @@ object AdMobManager {
     fun initialize(context: Context) {
         if (initialized.compareAndSet(false, true)) {
             runCatching {
+                if (BuildConfig.DEBUG) {
+                    val config = RequestConfiguration.Builder()
+                        .setTestDeviceIds(listOf(AdRequest.DEVICE_ID_EMULATOR))
+                        .build()
+                    MobileAds.setRequestConfiguration(config)
+                }
                 MobileAds.initialize(context.applicationContext) { status ->
                     Log.d(TAG, "AdMob initialized: ${status.adapterStatusMap.keys}")
                 }
@@ -184,6 +192,15 @@ fun AdMobBannerSlot(
         AdView(context).apply {
             setAdSize(AdSize.BANNER)
             adUnitId = AdMobManager.bannerUnitId
+            adListener = object : AdListener() {
+                override fun onAdLoaded() {
+                    Log.d("AdMobManager", "Banner ad loaded")
+                }
+
+                override fun onAdFailedToLoad(loadError: LoadAdError) {
+                    Log.w("AdMobManager", "Banner ad failed to load (${loadError.code}): ${loadError.message}")
+                }
+            }
             loadAd(AdRequest.Builder().build())
         }
     }
