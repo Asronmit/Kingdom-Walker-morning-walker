@@ -145,7 +145,10 @@ fun MapAndCaptureScreen(
     val localPrefs = remember(context) { LocalPreferences(context.applicationContext) }
     val savedMapLocation by localPrefs.savedMapLocation.collectAsStateWithLifecycle(initialValue = null)
 
-    var satelliteMode by remember { mutableStateOf(true) }
+    // Default to free keyless Live Street Map (OpenStreetMap / CARTO Voyager) with roads & labels;
+    // users can toggle to free Esri World Imagery Satellite anytime via the Layers button.
+    var satelliteMode by remember { mutableStateOf(false) }
+    var followLiveLocation by remember { mutableStateOf(true) }
     var showSafetyDialog by remember { mutableStateOf(false) }
     var showRulesDialog by remember { mutableStateOf(false) }
     var showSearchLocationDialog by remember { mutableStateOf(false) }
@@ -229,6 +232,8 @@ fun MapAndCaptureScreen(
     }
 
     fun launchCaptureFlow() {
+        followLiveLocation = true
+        panOffset = Offset.Zero
         if (context.hasDeviceLocationPermission()) {
             onStartCapture()
         } else {
@@ -238,10 +243,17 @@ fun MapAndCaptureScreen(
     }
 
     fun applyZoomChange(newZoom: Float) {
-        val clamped = newZoom.coerceIn(11.0f, 18.5f)
+        val clamped = newZoom.coerceIn(4.0f, 19.0f)
         val factor = 2f.pow(clamped - zoomLevel)
         zoomLevel = clamped
-        panOffset = Offset(panOffset.x * factor, panOffset.y * factor)
+        panOffset = if (followLiveLocation) Offset.Zero else Offset(panOffset.x * factor, panOffset.y * factor)
+    }
+
+    LaunchedEffect(tracking.mode) {
+        if (tracking.mode == TrackingMode.ACTIVE) {
+            followLiveLocation = true
+            panOffset = Offset.Zero
+        }
     }
 
     // Real hardware GPS always takes priority on real phones; saved search pin overrides emulator default Mountain View GPS
@@ -285,13 +297,20 @@ fun MapAndCaptureScreen(
             zoomLevel = zoomLevel,
             panOffset = panOffset,
             onPanZoom = { panDelta, zoomFactor ->
-                val nextZoom = (zoomLevel + (zoomFactor - 1f) * 2.4f).coerceIn(11.0f, 18.5f)
+                val nextZoom = (zoomLevel + (zoomFactor - 1f) * 2.4f).coerceIn(4.0f, 19.0f)
                 val scaleRatio = 2f.pow(nextZoom - zoomLevel)
                 zoomLevel = nextZoom
-                panOffset = Offset(
-                    panOffset.x * scaleRatio + panDelta.x,
-                    panOffset.y * scaleRatio + panDelta.y
-                )
+                if (panDelta.getDistance() > 2f) {
+                    followLiveLocation = false
+                }
+                panOffset = if (followLiveLocation) {
+                    Offset.Zero
+                } else {
+                    Offset(
+                        panOffset.x * scaleRatio + panDelta.x,
+                        panOffset.y * scaleRatio + panDelta.y
+                    )
+                }
             },
             satelliteMode = satelliteMode,
             currentUserId = currentUserId,
@@ -553,7 +572,13 @@ fun MapAndCaptureScreen(
             MapControlButton(Icons.Filled.Remove, "Zoom Out", Color.White, "map_zoom_out_btn") {
                 applyZoomChange(zoomLevel - 0.85f)
             }
-            MapControlButton(Icons.Filled.MyLocation, "Recenter on Device Location", NeonCyan, "map_recenter_btn") {
+            MapControlButton(
+                icon = Icons.Filled.MyLocation,
+                contentDesc = "Recenter on Live GPS Location",
+                tint = if (followLiveLocation) EmeraldSuccess else NeonCyan,
+                testTag = "map_recenter_btn"
+            ) {
+                followLiveLocation = true
                 panOffset = Offset.Zero
                 zoomLevel = 16.2f
                 MapTileCache.retryFailedTiles()
@@ -992,7 +1017,7 @@ fun TacticalKingdomMapCanvas(
             @Suppress("UNUSED_VARIABLE")
             val revisionTrigger = tileRevision
 
-            val tileZoom = zoomLevel.toInt().coerceIn(3, 18)
+            val tileZoom = zoomLevel.toInt().coerceIn(3, tileStyle.maxNativeZoom)
             val fractionalScale = 2.0.pow(zoomLevel.toDouble() - tileZoom.toDouble())
             val dpiTileScale = (density.toDouble() * 0.85).coerceIn(1.25, 3.0)
             val pxPerWorldUnit = dpiTileScale * fractionalScale
@@ -1010,7 +1035,7 @@ fun TacticalKingdomMapCanvas(
                 return Offset(sx, sy)
             }
 
-            // 1. Render Real Slippy Map Tiles (Satellite Imagery or Street Map)
+            // 1. Render Real Free Slippy Map Tiles (OpenStreetMap / CARTO Street or Esri Satellite)
             val minWorldX = centerWorldX + (-size.width / 2.0 - panOffset.x) / pxPerWorldUnit
             val maxWorldX = centerWorldX + (size.width / 2.0 - panOffset.x) / pxPerWorldUnit
             val minWorldY = centerWorldY + (-size.height / 2.0 - panOffset.y) / pxPerWorldUnit
@@ -1042,18 +1067,19 @@ fun TacticalKingdomMapCanvas(
                             dstSize = IntSize(dstW, dstH)
                         )
                     } else {
-                        // Draw parent-zoom tile quadrant while high-res tile streams in
-                        val parentBitmap = MapTileCache.getParentFallbackTile(tileStyle, tileZoom, tx, ty)
-                        if (parentBitmap != null) {
-                            val halfW = parentBitmap.width / 2
-                            val halfH = parentBitmap.height / 2
-                            val wrappedX = WebMercator.wrapTileX(tx, tileZoom)
-                            val srcX = if ((wrappedX and 1) == 1) halfW else 0
-                            val srcY = if ((ty and 1) == 1) halfH else 0
+                        // Draw cached ancestor-zoom tile sub-quadrant while high-res tile streams in
+                        val fallback = MapTileCache.getParentFallbackTile(tileStyle, tileZoom, tx, ty)
+                        if (fallback != null) {
+                            val divisor = 1 shl fallback.levelDiff
+                            val mask = divisor - 1
+                            val subW = (fallback.bitmap.width / divisor).coerceAtLeast(1)
+                            val subH = (fallback.bitmap.height / divisor).coerceAtLeast(1)
+                            val srcX = (fallback.wrappedChildX and mask) * subW
+                            val srcY = (fallback.childY and mask) * subH
                             drawImage(
-                                image = parentBitmap,
+                                image = fallback.bitmap,
                                 srcOffset = IntOffset(srcX, srcY),
-                                srcSize = IntSize(halfW.coerceAtLeast(1), halfH.coerceAtLeast(1)),
+                                srcSize = IntSize(subW, subH),
                                 dstOffset = IntOffset(dstX, dstY),
                                 dstSize = IntSize(dstW, dstH)
                             )
@@ -1205,7 +1231,7 @@ fun TacticalKingdomMapCanvas(
             drawCircle(Color(0xFF0088FF), radius = 9.5f, center = playerPt)
 
             if (hasLiveFix) {
-                val badgeText = if (tracking.simulated) "Demo Walker" else "You"
+                val badgeText = if (tracking.mode == TrackingMode.ACTIVE) "Live" else "You"
                 val measuredYou = textMeasurer.measure(
                     text = badgeText,
                     style = TextStyle(

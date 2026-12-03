@@ -286,7 +286,7 @@ private fun queryNominatimSearch(query: String): List<PlaceSearchResult> {
         conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 6_000
             readTimeout = 8_000
-            setRequestProperty("User-Agent", "StepKingdomAndroid/1.0 (https://stepkingdom.app)")
+            setRequestProperty("User-Agent", "KingdomWalker/1.0 (Android; com.aistudio.stepkingdom.rkvmqz)")
             setRequestProperty("Accept", "application/json")
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return emptyList()
@@ -369,7 +369,7 @@ private fun resolvePlaceLabel(context: Context, lat: Double, lng: Double): Strin
         conn = (url.openConnection() as HttpURLConnection).apply {
             connectTimeout = 5_000
             readTimeout = 6_000
-            setRequestProperty("User-Agent", "StepKingdomAndroid/1.0 (https://stepkingdom.app)")
+            setRequestProperty("User-Agent", "KingdomWalker/1.0 (Android; com.aistudio.stepkingdom.rkvmqz)")
             setRequestProperty("Accept", "application/json")
         }
         if (conn.responseCode != HttpURLConnection.HTTP_OK) return null

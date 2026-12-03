@@ -295,7 +295,15 @@ fun openFirebasePhoneAuthConsole(context: Context): Boolean {
 }
 
 private fun mapEmailAuthError(e: Exception, isRegister: Boolean): String {
-    Log.e("Auth", "Email ${if (isRegister) "registration" else "sign-in"} failed", e)
+    val isExpectedUserError = e is FirebaseAuthInvalidCredentialsException ||
+        e is FirebaseAuthWeakPasswordException ||
+        e is FirebaseAuthUserCollisionException ||
+        e is FirebaseAuthInvalidUserException
+    if (isExpectedUserError) {
+        Log.w("Auth", "Email ${if (isRegister) "registration" else "sign-in"} rejected: ${e.localizedMessage}")
+    } else {
+        Log.e("Auth", "Email ${if (isRegister) "registration" else "sign-in"} failed", e)
+    }
     val raw = e.localizedMessage.orEmpty()
     if (raw.contains("CONFIGURATION_NOT_FOUND", ignoreCase = true)) {
         return "Firebase Authentication is not enabled yet for kingdom-walker-dc2e9. Open Firebase Console → Authentication → Get Started and enable Email/Password."

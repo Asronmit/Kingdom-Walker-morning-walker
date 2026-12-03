@@ -12,6 +12,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.net.HttpURLConnection
@@ -22,9 +23,13 @@ import kotlin.math.ln
 import kotlin.math.pow
 import kotlin.math.sin
 
-enum class MapTileStyle(val key: String, val attribution: String) {
-    SATELLITE("sat", "Imagery © Esri"),
-    STREET("street", "Map © CARTO • OSM")
+/**
+ * 100% free, keyless live map tile styles (OpenStreetMap, CARTO, and Esri World Imagery).
+ * No Google Maps SDK or Maps API key is required.
+ */
+enum class MapTileStyle(val key: String, val attribution: String, val maxNativeZoom: Int) {
+    STREET("street", "Live Map • © OpenStreetMap & CARTO", 19),
+    SATELLITE("sat", "Live Satellite • © Esri", 17)
 }
 
 object WebMercator {
@@ -49,12 +54,19 @@ object WebMercator {
     }
 }
 
+data class ParentTileFallback(
+    val bitmap: ImageBitmap,
+    val levelDiff: Int,
+    val wrappedChildX: Int,
+    val childY: Int
+)
+
 object MapTileCache {
     private const val TAG = "MapTileCache"
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    // Keep up to 160 decoded 256x256 map tiles (~40MB max) in fast memory
-    private val memoryCache = object : LruCache<String, ImageBitmap>(160) {}
+    // Keep up to 180 decoded map tiles in fast memory for smooth live panning/zooming
+    private val memoryCache = object : LruCache<String, ImageBitmap>(180) {}
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
     private val failedAttempts = ConcurrentHashMap<String, Long>()
 
@@ -66,7 +78,7 @@ object MapTileCache {
 
     fun init(context: Context) {
         if (cacheDir == null) {
-            cacheDir = File(context.applicationContext.cacheDir, "step_kingdom_map_tiles")
+            cacheDir = File(context.applicationContext.cacheDir, "kingdom_walker_free_tiles_v2")
         }
     }
 
@@ -88,9 +100,9 @@ object MapTileCache {
 
         memoryCache.get(key)?.let { return it }
 
-        // Avoid hammering a failed tile continuously (retry after 12s)
+        // Avoid hammering a failed tile continuously (retry after 10s)
         val lastFail = failedAttempts[key]
-        if (lastFail != null && System.currentTimeMillis() - lastFail < 12_000L) {
+        if (lastFail != null && System.currentTimeMillis() - lastFail < 10_000L) {
             return null
         }
 
@@ -101,7 +113,7 @@ object MapTileCache {
                     if (bitmap != null) {
                         memoryCache.put(key, bitmap)
                         failedAttempts.remove(key)
-                        _tileRevision.value = _tileRevision.value + 1L
+                        _tileRevision.update { it + 1L }
                     } else {
                         failedAttempts[key] = System.currentTimeMillis()
                     }
@@ -116,22 +128,37 @@ object MapTileCache {
         return null
     }
 
+    /**
+     * Checks up to 2 ancestor zoom levels in memory so panning/zooming never flashes empty tiles.
+     */
     fun getParentFallbackTile(
         style: MapTileStyle,
         z: Int,
         x: Int,
         y: Int
-    ): ImageBitmap? {
-        if (z <= 1) return null
-        val parentZ = z - 1
-        val parentX = WebMercator.wrapTileX(x shr 1, parentZ)
-        val parentY = y shr 1
-        return memoryCache.get(cacheKey(style, parentZ, parentX, parentY))
+    ): ParentTileFallback? {
+        val wrappedX = WebMercator.wrapTileX(x, z)
+        for (diff in 1..2) {
+            val parentZ = z - diff
+            if (parentZ < 1) break
+            val parentX = WebMercator.wrapTileX(wrappedX shr diff, parentZ)
+            val parentY = y shr diff
+            val bmp = memoryCache.get(cacheKey(style, parentZ, parentX, parentY))
+            if (bmp != null) {
+                return ParentTileFallback(
+                    bitmap = bmp,
+                    levelDiff = diff,
+                    wrappedChildX = wrappedX,
+                    childY = y
+                )
+            }
+        }
+        return null
     }
 
     fun retryFailedTiles() {
         failedAttempts.clear()
-        _tileRevision.value = _tileRevision.value + 1L
+        _tileRevision.update { it + 1L }
     }
 
     private fun loadFromDiskOrNetwork(
@@ -167,17 +194,22 @@ object MapTileCache {
     }
 
     private fun tileUrlsFor(style: MapTileStyle, z: Int, x: Int, y: Int): List<String> {
-        val sub = listOf("a", "b", "c")[(x + y).and(Int.MAX_VALUE) % 3]
+        val sub = listOf("a", "b", "c", "d")[(x + y).and(Int.MAX_VALUE) % 4]
         return when (style) {
+            MapTileStyle.STREET -> listOf(
+                // Free keyless HiDPI street map with full roads, places, parks, and labels
+                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y@2x.png",
+                // Free keyless standard OpenStreetMap tiles fallback
+                "https://tile.openstreetmap.org/$z/$x/$y.png",
+                // Free keyless dark street map fallback
+                "https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$y.png"
+            )
             MapTileStyle.SATELLITE -> listOf(
+                // Free keyless Esri World Imagery satellite tiles
                 "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$z/$y/$x",
+                // Graceful fallback to free street tiles if imagery unavailable
                 "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
                 "https://tile.openstreetmap.org/$z/$x/$y.png"
-            )
-            MapTileStyle.STREET -> listOf(
-                "https://$sub.basemaps.cartocdn.com/rastertiles/voyager/$z/$x/$y.png",
-                "https://tile.openstreetmap.org/$z/$x/$y.png",
-                "https://$sub.basemaps.cartocdn.com/dark_all/$z/$x/$y.png"
             )
         }
     }
@@ -189,7 +221,7 @@ object MapTileCache {
                 connectTimeout = 6_000
                 readTimeout = 8_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "KingdomWalkerAndroid/1.0 (com.aistudio.stepkingdom.rkvmqz)")
+                setRequestProperty("User-Agent", "KingdomWalker/1.0 (Android; com.aistudio.stepkingdom.rkvmqz)")
                 setRequestProperty("Accept", "image/png,image/jpeg,image/webp,*/*")
             }
             if (conn.responseCode == HttpURLConnection.HTTP_OK) {

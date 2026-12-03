@@ -255,10 +255,10 @@ fun MyKingdomScreen(
                     zoomLevel = mapZoom,
                     panOffset = mapPan,
                     onPanZoom = { p, z ->
-                        mapZoom = (mapZoom + (z - 1f) * 2.5f).coerceIn(13.5f, 18.5f)
+                        mapZoom = (mapZoom + (z - 1f) * 2.5f).coerceIn(4.0f, 19.0f)
                         mapPan = Offset(mapPan.x + p.x, mapPan.y + p.y)
                     },
-                    satelliteMode = true,
+                    satelliteMode = false,
                     currentUserId = currentUserId,
                     territories = allTerritories,
                     tracking = LiveTrackingSnapshot(),

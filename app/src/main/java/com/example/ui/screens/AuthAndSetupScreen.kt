@@ -132,7 +132,7 @@ fun AuthScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var authMethod by remember { mutableStateOf(AuthMethodMode.GOOGLE) }
+    var authMethod by remember { mutableStateOf(AuthMethodMode.EMAIL) }
     var authTab by remember { mutableStateOf(AuthTabMode.LOGIN) }
     var selectedCountry by remember { mutableStateOf(COUNTRY_DIAL_CODES.first()) }
     var countryDropdownOpen by remember { mutableStateOf(false) }
@@ -905,6 +905,44 @@ fun AuthScreen(
                                             Spacer(Modifier.width(6.dp))
                                             Text("Use Email", style = MaterialTheme.typography.labelMedium)
                                         }
+                                    }
+                                } else if (authMethod == AuthMethodMode.EMAIL && authTab == AuthTabMode.LOGIN &&
+                                    errorMessage?.contains("Register", ignoreCase = true) == true
+                                ) {
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            authTab = AuthTabMode.REGISTER
+                                            errorMessage = null
+                                            statusMessage = null
+                                        },
+                                        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.7f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalGold),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("error_switch_to_register_btn")
+                                    ) {
+                                        Text("New here? Switch to Register", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                } else if (authMethod == AuthMethodMode.EMAIL && authTab == AuthTabMode.REGISTER &&
+                                    errorMessage?.contains("Login", ignoreCase = true) == true
+                                ) {
+                                    Spacer(Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            authTab = AuthTabMode.LOGIN
+                                            errorMessage = null
+                                            statusMessage = null
+                                        },
+                                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.7f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = NeonCyan),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("error_switch_to_login_btn")
+                                    ) {
+                                        Text("Already have an account? Switch to Login", style = MaterialTheme.typography.labelMedium)
                                     }
                                 }
                             }
