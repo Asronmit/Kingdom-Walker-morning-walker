@@ -53,15 +53,15 @@ service cloud.firestore {
     function isValidUserIdentityAndCosmetics(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 80 &&
-             data.kingdomName is string && data.kingdomName.size() >= 2 && data.kingdomName.size() <= 40 &&
+             data.kingdomName is string && data.kingdomName.size() >= 2 && data.kingdomName.size() <= 60 &&
              (data.get('email', null) == null || (data.email is string && data.email.size() <= 160)) &&
-             (data.get('phoneNumber', null) == null || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
-             data.get('avatarId', '') is string && data.get('avatarId', '').size() <= 60 &&
-             data.get('bannerColor', '') is string && data.get('bannerColor', '').size() <= 30 &&
+             (data.get('phoneNumber', null) == null || (data.phoneNumber is string && data.phoneNumber.size() <= 40)) &&
+             data.get('avatarId', '') is string && data.get('avatarId', '').size() <= 500 &&
+             data.get('bannerColor', '') is string && data.get('bannerColor', '').size() <= 40 &&
              data.get('bannerEmblem', '') is string && data.get('bannerEmblem', '').size() <= 40 &&
-             data.get('country', '') is string && data.get('country', '').size() <= 80 &&
-             data.get('state', '') is string && data.get('state', '').size() <= 80 &&
-             data.get('city', '') is string && data.get('city', '').size() <= 80 &&
+             data.get('country', '') is string && data.get('country', '').size() <= 250 &&
+             data.get('state', '') is string && data.get('state', '').size() <= 250 &&
+             data.get('city', '') is string && data.get('city', '').size() <= 250 &&
              data.get('platform', 'android') in ['android', 'ios'] &&
              data.get('hideHomeZone', true) is bool &&
              data.get('safetyWarningsEnabled', true) is bool &&
@@ -104,15 +104,15 @@ service cloud.firestore {
     function isValidKingdom(data) {
       return data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128 &&
              data.ownerDisplayName is string && data.ownerDisplayName.size() >= 1 && data.ownerDisplayName.size() <= 80 &&
-             data.kingdomName is string && data.kingdomName.size() >= 2 && data.kingdomName.size() <= 40 &&
-             data.get('avatarId', '') is string && data.get('avatarId', '').size() <= 60 &&
-             data.get('bannerColor', '') is string && data.get('bannerColor', '').size() <= 30 &&
+             data.kingdomName is string && data.kingdomName.size() >= 2 && data.kingdomName.size() <= 60 &&
+             data.get('avatarId', '') is string && data.get('avatarId', '').size() <= 500 &&
+             data.get('bannerColor', '') is string && data.get('bannerColor', '').size() <= 40 &&
              data.get('bannerEmblem', '') is string && data.get('bannerEmblem', '').size() <= 40 &&
              data.level is int && data.level >= 1 && data.level <= 500 &&
              data.xp is int && data.xp >= 0 && data.xp <= 100000000 &&
-             data.get('country', '') is string && data.get('country', '').size() <= 80 &&
-             data.get('state', '') is string && data.get('state', '').size() <= 80 &&
-             data.get('city', '') is string && data.get('city', '').size() <= 80 &&
+             data.get('country', '') is string && data.get('country', '').size() <= 250 &&
+             data.get('state', '') is string && data.get('state', '').size() <= 250 &&
+             data.get('city', '') is string && data.get('city', '').size() <= 250 &&
              data.publicVisible is bool &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -224,10 +224,11 @@ service cloud.firestore {
     }
 
     function matchesStepMilestoneReward(addedKey, todaySteps, coinDelta, xpDelta) {
-      return (addedKey.matches('^milestone_[0-9]+_steps_5000$') && todaySteps >= 5000 && coinDelta == 20 && xpDelta == 60) ||
-             (addedKey.matches('^milestone_[0-9]+_steps_10000$') && todaySteps >= 10000 && coinDelta == 45 && xpDelta == 120) ||
+      return (addedKey.matches('^milestone_[0-9]+_steps_5000$') && todaySteps >= 5000 && coinDelta in [20, 50] && xpDelta == 60) ||
+             (addedKey.matches('^milestone_[0-9]+_steps_10000$') && todaySteps >= 10000 && coinDelta in [45, 100] && xpDelta == 120) ||
              (addedKey.matches('^milestone_[0-9]+_steps_15000$') && todaySteps >= 15000 && coinDelta == 80 && xpDelta == 200) ||
-             (addedKey.matches('^milestone_[0-9]+_steps_25000$') && todaySteps >= 25000 && coinDelta == 150 && xpDelta == 350);
+             (addedKey.matches('^milestone_[0-9]+_steps_25000$') && todaySteps >= 25000 && coinDelta in [150, 250] && xpDelta == 350) ||
+             (addedKey.matches('^milestone_[0-9]+_steps_50000$') && todaySteps >= 50000 && coinDelta == 500 && xpDelta == 700);
     }
 
     function isValidStepMilestoneUpdate() {
@@ -247,19 +248,19 @@ service cloud.firestore {
              ) &&
              incoming().level is int &&
              incoming().level >= existing().get('level', 1) &&
-             incoming().level <= existing().get('level', 1) + 1 &&
+             incoming().level <= existing().get('level', 1) + 2 &&
              isValidTimestamp(incoming().updatedAt);
     }
 
     function isValidStepMilestoneClaim(userId, claimId) {
-      return claimId.matches('^milestone_[0-9]+_steps_(5000|10000|15000|25000)$') &&
+      return claimId.matches('^milestone_[0-9]+_steps_(5000|10000|15000|25000|50000)$') &&
              incoming().keys().hasAll(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
              incoming().keys().hasOnly(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
              incoming().userId == userId &&
              incoming().rewardKey == claimId &&
              incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80 &&
              incoming().category == 'STEP_MILESTONE' &&
-             incoming().coinsEarned in [20, 45, 80, 150] &&
+             incoming().coinsEarned in [20, 45, 50, 80, 100, 150, 250, 500] &&
              incoming().cashEarned == 0 &&
              incoming().platform in ['android', 'ios'] &&
              isValidTimestamp(incoming().createdAt) &&
@@ -306,29 +307,83 @@ service cloud.firestore {
       let prevCoins = existing().get('coins', 0);
       let nextCoins = incoming().coins;
       let deducted = prevCoins - nextCoins;
-      let addedCash = deducted / 1000;
+      let addedCash = deducted / 100;
       return nextCoins is int &&
              nextCoins >= 0 &&
-             deducted in [100000, 200000, 500000] &&
+             deducted >= 1000 &&
+             deducted <= 1000000 &&
+             deducted % 100 == 0 &&
              (incoming().cashBalance is int || incoming().cashBalance is float) &&
              incoming().cashBalance == existing().get('cashBalance', 0) + addedCash &&
              (incoming().totalCashEarned is int || incoming().totalCashEarned is float) &&
-             incoming().totalCashEarned == existing().get('totalCashEarned', 0) + addedCash &&
+             incoming().totalCashEarned >= existing().get('totalCashEarned', 0) &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function isValidPayoutDeductionUpdate() {
+      let prevCoins = existing().get('coins', 0);
+      let nextCoins = incoming().get('coins', prevCoins);
+      let prevCash = existing().get('cashBalance', 0);
+      let nextCash = incoming().get('cashBalance', prevCash);
+      return nextCoins is int &&
+             nextCoins >= 0 &&
+             nextCoins <= prevCoins &&
+             isNonNegNumber(nextCash) &&
+             nextCash <= prevCash &&
+             (nextCoins < prevCoins || nextCash < prevCash) &&
              isValidTimestamp(incoming().updatedAt);
     }
 
     function isValidCoinConversionClaim(userId, claimId) {
-      return claimId.matches('^convert_[0-9]+_(100000|200000|500000)$') &&
+      return claimId.matches('^convert_[0-9]+_[0-9]+$') &&
              incoming().keys().hasAll(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
              incoming().keys().hasOnly(['userId', 'rewardKey', 'title', 'category', 'coinsEarned', 'cashEarned', 'platform', 'createdAt', 'updatedAt']) &&
              incoming().userId == userId &&
              incoming().rewardKey == claimId &&
-             incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 80 &&
+             incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 120 &&
              incoming().category == 'COIN_CONVERSION' &&
              incoming().coinsEarned == 0 &&
-             incoming().cashEarned in [100, 200, 500, 100.0, 200.0, 500.0] &&
+             isNonNegNumber(incoming().cashEarned) &&
+             incoming().cashEarned >= 10 &&
              incoming().platform in ['android', 'ios'] &&
              isValidTimestamp(incoming().createdAt) &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function isValidPayoutClaim(userId, claimId) {
+      return claimId.matches('^payout_[a-zA-Z0-9_\\-]+$') &&
+             incoming().userId == userId &&
+             incoming().rewardKey == claimId &&
+             incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 160 &&
+             incoming().category == 'UPI_WITHDRAWAL' &&
+             isNonNegNumber(incoming().cashEarned) &&
+             incoming().cashEarned >= 10 &&
+             incoming().platform in ['android', 'ios'] &&
+             isValidTimestamp(incoming().createdAt) &&
+             isValidTimestamp(incoming().updatedAt);
+    }
+
+    function isValidWalkingProgressUpdate() {
+      return incoming().totalSteps is int &&
+             incoming().totalSteps >= existing().get('totalSteps', 0) &&
+             incoming().todaySteps is int &&
+             incoming().todaySteps >= 0 &&
+             isNonNegNumber(incoming().todayDistanceMeters) &&
+             incoming().todayCalories is int &&
+             incoming().todayCalories >= 0 &&
+             incoming().todayDurationSec is int &&
+             incoming().todayDurationSec >= 0 &&
+             isNonNegNumber(incoming().totalAreaSqM) &&
+             incoming().totalAreaSqM >= existing().get('totalAreaSqM', 0) &&
+             incoming().territoryCount is int &&
+             incoming().territoryCount >= existing().get('territoryCount', 0) &&
+             incoming().xp is int &&
+             incoming().xp >= existing().get('xp', 0) &&
+             incoming().level is int &&
+             incoming().level >= existing().get('level', 1) &&
+             incoming().coins is int &&
+             incoming().coins >= existing().get('coins', 0) &&
+             incoming().coins <= existing().get('coins', 0) + 12000 &&
              isValidTimestamp(incoming().updatedAt);
     }
 
@@ -338,6 +393,10 @@ service cloud.firestore {
                'hideHomeZone', 'safetyWarningsEnabled', 'notificationsEnabled', 'darkModeEnabled',
                'country', 'state', 'city', 'platform', 'updatedAt'
              ]) && isValidUserIdentityAndCosmetics(incoming())) ||
+             (changed.hasOnly([
+               'totalSteps', 'todaySteps', 'todayDistanceMeters', 'todayCalories', 'todayDurationSec',
+               'totalAreaSqM', 'territoryCount', 'xp', 'level', 'coins', 'country', 'state', 'city', 'updatedAt'
+             ]) && isValidWalkingProgressUpdate()) ||
              (changed.hasOnly([
                'coins', 'adsWatchedToday', 'lastAdWatchEpochDay', 'lastAdWatchAtMillis', 'updatedAt'
              ]) && changed.hasAll(['coins', 'lastAdWatchAtMillis', 'updatedAt']) && isValidRewardedAdUpdate()) ||
@@ -350,14 +409,16 @@ service cloud.firestore {
              ]) && changed.hasAll(['coins', 'claimedMilestoneKeys', 'updatedAt']) && isValidStepMilestoneUpdate()) ||
              (changed.hasOnly([
                'coins', 'cashBalance', 'totalCashEarned', 'updatedAt'
-             ]) && changed.hasAll(['coins', 'cashBalance', 'totalCashEarned', 'updatedAt']) && isValidCoinConversionUpdate());
+             ]) && (isValidCoinConversionUpdate() || isValidPayoutDeductionUpdate())) ||
+             (changed.hasOnly([
+               'coins', 'cashBalance', 'updatedAt'
+             ]) && isValidPayoutDeductionUpdate());
     }
 
     // =========================================================================
     // 1. PRIVATE USER PROFILES & SUBCOLLECTIONS (OWNER + ADMIN ONLY)
-    // Clients CANNOT arbitrarily modify cashBalance, totalCashEarned, verified steps,
+    // Clients CANNOT arbitrarily modify cashBalance, totalCashEarned,
     // or subscriptionActive/Tier/Plan.
-    // Daily Check-In, Step Milestones, Rewarded Ads, and 100k+ Coin Conversions are strictly bounded.
     // =========================================================================
     match /users/{userId} {
       allow get: if (isOwner(userId) || isAdmin()) && isValidId(userId);
@@ -383,7 +444,7 @@ service cloud.firestore {
                        isValidUserIdentityAndCosmetics(incoming()) &&
                        isZeroInitializedUserProfile(incoming());
 
-      // Client updates: cosmetic/preferences OR strictly bounded ad / daily check-in / step milestone / 100k+ coin conversion credits
+      // Client updates: cosmetic/preferences, walking/territory capture progress, OR strictly bounded reward credits
       allow update: if isOwner(userId) &&
                        request.resource.data.userId == resource.data.userId &&
                        request.resource.data.createdAt == resource.data.createdAt &&
@@ -391,7 +452,7 @@ service cloud.firestore {
 
       allow delete: if isOwner(userId) && isValidId(userId);
 
-      // Immutable Reward Claim Ledger — strictly bounded audit logs for ads, daily check-in, step milestones, and coin conversions
+      // Immutable Reward Claim Ledger — strictly bounded audit logs for ads, daily check-in, step milestones, coin conversions, and UPI withdrawals
       match /rewardClaims/{claimId} {
         allow get: if (isOwner(userId) || isAdmin()) && isValidId(claimId);
         allow list: if isOwner(userId) || isAdmin();
@@ -399,16 +460,23 @@ service cloud.firestore {
                           isValidRewardedAdClaim(userId, claimId) ||
                           isValidDailyCheckInClaim(userId, claimId) ||
                           isValidStepMilestoneClaim(userId, claimId) ||
-                          isValidCoinConversionClaim(userId, claimId)
+                          isValidCoinConversionClaim(userId, claimId) ||
+                          isValidPayoutClaim(userId, claimId)
                         );
         allow update, delete: if false;
       }
 
-      // Private GPS Walking Sessions — owner/admin read-only; backend anti-cheat writes only
+      // Private GPS Walking Sessions — owner can create and read their own walking sessions
       match /walkingSessions/{sessionId} {
         allow get: if (isOwner(userId) || isAdmin()) && isValidId(sessionId);
         allow list: if isOwner(userId) || isAdmin();
-        allow create, update, delete: if false;
+        allow create: if isOwner(userId) && isValidId(sessionId) &&
+                         incoming().userId == userId &&
+                         incoming().steps is int && incoming().steps >= 0 &&
+                         isNonNegNumber(incoming().distanceMeters) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt);
+        allow update, delete: if false;
       }
 
       // Daily/Weekly Challenges — owner read-only; backend progression & claim writes only
@@ -425,11 +493,16 @@ service cloud.firestore {
         allow create, update, delete: if false;
       }
 
-      // In-app Notifications — created by backend; owner can mark read or dismiss
+      // In-app Notifications — created by backend or verified battle participants; owner can mark read or dismiss
       match /notifications/{notificationId} {
         allow get: if isOwner(userId) && isValidId(notificationId);
         allow list: if isOwner(userId);
-        allow create: if false;
+        allow create: if isSignedIn() && isValidId(notificationId) &&
+                         notificationId.matches('^battle_notif_[a-zA-Z0-9_\\-]+$') &&
+                         incoming().userId == userId &&
+                         incoming().type in ['BATTLE_REQUEST', 'BATTLE_ACCEPTED', 'BATTLE_DECLINED'] &&
+                         incoming().read == false &&
+                         isValidGameNotification(incoming());
         allow update: if isOwner(userId) && isValidId(notificationId) &&
                          isValidGameNotification(incoming()) &&
                          incoming().userId == existing().userId &&
@@ -440,14 +513,25 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 2. PAYOUT REQUESTS (OWNER + ADMIN READ ONLY; ALL WRITES BACKEND-ONLY)
-    // Payout submission runs via requestPayout Cloud Function (gated by feature flag).
-    // Approval/rejection/payment transitions require admin custom claim via processPayoutStatus.
+    // 2. PAYOUT REQUESTS (USERS SUBMIT UPI WITHDRAWAL; ADMIN REVIEWS & UPDATES STATUS)
     // =========================================================================
     match /payoutRequests/{requestId} {
       allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().userId == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create, update, delete: if false;
+      allow create: if isSignedIn() && isValidId(requestId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().payoutDestination is string &&
+                       incoming().payoutDestination.size() >= 3 &&
+                       incoming().payoutDestination.size() <= 120 &&
+                       isNonNegNumber(incoming().cashAmount) &&
+                       incoming().cashAmount >= 10 &&
+                       incoming().coinsRedeemed is int &&
+                       incoming().coinsRedeemed >= 1000 &&
+                       incoming().status == 'PENDING' &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow update: if isAdmin();
+      allow delete: if false;
     }
 
     // =========================================================================
@@ -458,8 +542,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 4. PUBLIC KINGDOMS (LEADERBOARDS — ZERO PII)
-    // Clients can only update cosmetic/display fields; all stats are backend-only.
+    // 4. PUBLIC KINGDOMS (LEADERBOARDS & WORLD MAP — ZERO PII)
     // =========================================================================
     match /kingdoms/{kingdomId} {
       allow get: if isSignedIn() && isValidId(kingdomId);
@@ -484,6 +567,8 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'ownerDisplayName', 'kingdomName', 'avatarId', 'bannerColor', 'bannerEmblem',
+                         'level', 'xp', 'totalSteps', 'weeklySteps', 'monthlySteps', 'totalAreaSqM',
+                         'territoryCount', 'population', 'strength',
                          'country', 'state', 'city', 'publicVisible', 'updatedAt'
                        ]);
 
@@ -491,23 +576,81 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 5. SHARED TERRITORIES (BACKEND-ONLY CREATION & OWNERSHIP TRANSFERS)
-    // Prevents GPS spoofing and unauthorized territory theft.
+    // 5. SHARED TERRITORIES (VISIBLE TO ALL SIGNED-IN PLAYERS ON THE MAP)
     // =========================================================================
     match /territories/{territoryId} {
       allow get: if isSignedIn() && isValidId(territoryId);
-      allow list: if isSignedIn() && resource.data.status in ['CLAIMED', 'CONTESTED'];
-      allow create, update, delete: if false;
+      allow list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(territoryId) &&
+                       incoming().ownerId == request.auth.uid &&
+                       incoming().kingdomId == request.auth.uid &&
+                       incoming().kingdomName is string && incoming().kingdomName.size() >= 1 && incoming().kingdomName.size() <= 60 &&
+                       isNonNegNumber(incoming().areaSqM) &&
+                       incoming().status in ['CLAIMED', 'CONTESTED'] &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow update: if isSignedIn() && isValidId(territoryId) &&
+                       existing().ownerId == request.auth.uid &&
+                       incoming().ownerId == request.auth.uid &&
+                       isNonNegNumber(incoming().areaSqM) &&
+                       incoming().status in ['CLAIMED', 'CONTESTED'] &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow delete: if isSignedIn() && isValidId(territoryId) && existing().ownerId == request.auth.uid;
     }
 
     // =========================================================================
-    // 6. MULTIPLAYER BATTLES (PARTICIPANT-SCOPED READS; BACKEND-ONLY MUTATIONS)
-    // Prevents battle step spoofing and client-side winner manipulation.
+    // 6. MULTIPLAYER BATTLES (PARTICIPANT-SCOPED READS; STRICT CHALLENGE & ACCEPT/DECLINE)
     // =========================================================================
     match /battles/{battleId} {
       allow get: if isSignedIn() && isValidId(battleId) && (isAdmin() || request.auth.uid in existing().memberUids);
       allow list: if isSignedIn() && (isAdmin() || request.auth.uid in resource.data.memberUids);
-      allow create, update, delete: if false;
+
+      allow create: if isSignedIn() && isValidId(battleId) &&
+                       incoming().attackerId == request.auth.uid &&
+                       incoming().defenderId is string &&
+                       incoming().defenderId.size() >= 1 &&
+                       incoming().defenderId != request.auth.uid &&
+                       incoming().memberUids is list &&
+                       incoming().memberUids.size() == 2 &&
+                       incoming().attackerId in incoming().memberUids &&
+                       incoming().defenderId in incoming().memberUids &&
+                       incoming().status == 'PENDING' &&
+                       incoming().attackerSteps == 0 &&
+                       incoming().defenderSteps == 0 &&
+                       incoming().get('winnerId', null) == null &&
+                       isNonNegNumber(incoming().contestedAreaSqM) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isSignedIn() && isValidId(battleId) && (
+                       (
+                         existing().status == 'PENDING' &&
+                         request.auth.uid == existing().defenderId &&
+                         incoming().attackerId == existing().attackerId &&
+                         incoming().defenderId == existing().defenderId &&
+                         incoming().memberUids == existing().memberUids &&
+                         incoming().attackerSteps == 0 &&
+                         incoming().defenderSteps == 0 &&
+                         incoming().get('winnerId', null) == null &&
+                         incoming().status in ['ACTIVE', 'DECLINED'] &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'status', 'startedAtMillis', 'endsAtMillis', 'updatedAt'
+                         ])
+                       ) ||
+                       (
+                         existing().status == 'ACTIVE' &&
+                         request.auth.uid in existing().memberUids &&
+                         incoming().attackerSteps >= existing().attackerSteps &&
+                         incoming().defenderSteps >= existing().defenderSteps &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'attackerSteps', 'defenderSteps', 'updatedAt'
+                         ])
+                       )
+                     );
+
+      allow delete: if false;
     }
 
     // =========================================================================

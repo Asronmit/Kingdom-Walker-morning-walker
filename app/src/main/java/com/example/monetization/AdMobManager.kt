@@ -299,6 +299,7 @@ class RewardedAdController(private val appContext: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var loadStartedAtMillis: Long = 0L
     private var loadAttemptId: Int = 0
+    private var backgroundRetryCount: Int = 0
     private var retryRunnable: Runnable? = null
     private var watchdogRunnable: Runnable? = null
 
@@ -316,7 +317,8 @@ class RewardedAdController(private val appContext: Context) {
     companion object {
         private const val LOAD_WATCHDOG_TIMEOUT_MS = 10_000L
         private const val POST_DISMISS_PRELOAD_DELAY_MS = 650L
-        private const val AUTO_RETRY_DELAY_MS = 4_500L
+        private const val AUTO_RETRY_DELAY_MS = 15_000L
+        private const val MAX_BACKGROUND_RETRIES = 2
     }
 
     fun attachActivity(activity: Activity?) {
@@ -395,14 +397,25 @@ class RewardedAdController(private val appContext: Context) {
 
     private fun scheduleBackgroundRetry() {
         retryRunnable?.let { mainHandler.removeCallbacks(it) }
+        if (backgroundRetryCount >= MAX_BACKGROUND_RETRIES) {
+            Log.d(AdMobManager.TAG, "[RewardedAd] Skipping background retry (max retries reached; will retry on user tap)")
+            return
+        }
+        val hostActivity = activityRef?.get()
+        if (hostActivity == null || hostActivity.isFinishing || hostActivity.isDestroyed) {
+            return
+        }
+        backgroundRetryCount++
+        val delayMs = AUTO_RETRY_DELAY_MS * backgroundRetryCount
         val task = Runnable {
-            if (rewardedAd == null && !_state.value.isLoading) {
-                Log.i(AdMobManager.TAG, "[RewardedAd] Running scheduled background retry...")
+            val activeHost = activityRef?.get()
+            if (rewardedAd == null && !_state.value.isLoading && activeHost != null && !activeHost.isFinishing && !activeHost.isDestroyed) {
+                Log.i(AdMobManager.TAG, "[RewardedAd] Running scheduled background retry ($backgroundRetryCount/$MAX_BACKGROUND_RETRIES)...")
                 preloadIfNeeded(isSubscribed = false)
             }
         }
         retryRunnable = task
-        mainHandler.postDelayed(task, AUTO_RETRY_DELAY_MS)
+        mainHandler.postDelayed(task, delayMs)
     }
 
     private fun loadCandidateAtIndex(candidates: List<String>, index: Int, attemptId: Int) {
@@ -433,6 +446,7 @@ class RewardedAdController(private val appContext: Context) {
                     override fun onAdLoaded(ad: RewardedAd) {
                         if (attemptId != loadAttemptId) return
                         cancelScheduledTimers()
+                        backgroundRetryCount = 0
                         rewardedAd = ad
                         loadedUnitId = unitId
                         _state.value = RewardedAdUiState(isLoading = false, isReady = true, errorMessage = null)
@@ -548,6 +562,7 @@ class RewardedAdController(private val appContext: Context) {
             onStatusMessage("Loading AdMob video ad... it will open automatically in a moment.")
             val isStaleLoad = !_state.value.isLoading ||
                 (System.currentTimeMillis() - loadStartedAtMillis > 5_000L)
+            backgroundRetryCount = 0
             preloadIfNeeded(
                 isSubscribed = false,
                 activity = activity,
@@ -633,11 +648,15 @@ class RewardedAdController(private val appContext: Context) {
             }
         }
     }
+
+    fun cancelPendingShow() {
+        pendingShowRequest = null
+    }
 }
 
 /**
- * Interstitial Ad controller with production-first loading, Activity context binding, and 90s frequency cap.
- * Disabled automatically for Pro subscribers.
+ * Interstitial Ad controller triggered ONLY on explicit reward/withdrawal button actions.
+ * Never shown while battling or using the map. Disabled automatically for Pro subscribers.
  */
 class InterstitialAdController(private val appContext: Context) {
     private var interstitialAd: InterstitialAd? = null
@@ -649,7 +668,7 @@ class InterstitialAdController(private val appContext: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
     companion object {
-        private const val MIN_INTERSTITIAL_INTERVAL_MS = 90_000L
+        private const val MIN_INTERSTITIAL_INTERVAL_MS = 20_000L
         private const val LOAD_WATCHDOG_TIMEOUT_MS = 10_000L
         private const val POST_DISMISS_PRELOAD_DELAY_MS = 650L
     }
@@ -827,6 +846,7 @@ fun AdMobBannerSlot(
     val activeUnitId = candidates.getOrElse(candidateIndexState.intValue) { AdMobManager.PROD_BANNER_ID }
     var isBannerLoaded by remember { mutableStateOf(false) }
     var isRequestInFlight by remember { mutableStateOf(false) }
+    var bannerRetryAttempts by remember(activeUnitId) { androidx.compose.runtime.mutableIntStateOf(0) }
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
 
     val adView = remember(hostContext, activeUnitId) {
@@ -855,6 +875,7 @@ fun AdMobBannerSlot(
             override fun onAdLoaded() {
                 isRequestInFlight = false
                 isBannerLoaded = true
+                bannerRetryAttempts = 0
                 mainHandler.removeCallbacks(retryRunnable)
                 Log.i(
                     AdMobManager.TAG,
@@ -872,9 +893,13 @@ fun AdMobBannerSlot(
                 if (nextIdx < candidates.size) {
                     Log.i(AdMobManager.TAG, "[BannerAd] Retrying with fallback banner unit (${candidates[nextIdx]})")
                     candidateIndexState.intValue = nextIdx
+                } else if (bannerRetryAttempts < 3) {
+                    bannerRetryAttempts++
+                    val backoffMs = 30_000L * bannerRetryAttempts
+                    mainHandler.removeCallbacks(retryRunnable)
+                    mainHandler.postDelayed(retryRunnable, backoffMs)
                 } else {
                     mainHandler.removeCallbacks(retryRunnable)
-                    mainHandler.postDelayed(retryRunnable, 15_000L)
                 }
             }
 
@@ -914,12 +939,13 @@ fun AdMobBannerSlot(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     runCatching { adView.resume() }
-                    if (!isBannerLoaded && !isRequestInFlight) {
+                    if (!isBannerLoaded && !isRequestInFlight && bannerRetryAttempts < 3) {
                         mainHandler.removeCallbacks(retryRunnable)
-                        mainHandler.postDelayed(retryRunnable, 500L)
+                        mainHandler.postDelayed(retryRunnable, 1_500L)
                     }
                 }
-                Lifecycle.Event.ON_PAUSE -> {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    mainHandler.removeCallbacks(retryRunnable)
                     runCatching { adView.pause() }
                 }
                 else -> Unit

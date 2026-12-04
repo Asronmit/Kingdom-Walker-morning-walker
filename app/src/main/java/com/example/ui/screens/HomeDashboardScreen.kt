@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -70,11 +71,14 @@ fun HomeDashboardScreen(
     profile: UserProfile,
     globalRank: Int,
     activeBattles: List<Battle>,
+    incomingPendingBattles: List<Battle> = emptyList(),
     notifications: List<GameNotification>,
     onStartCaptureClick: () -> Unit,
     onOpenRewards: () -> Unit,
+    onWatchRewardedAd: () -> Unit = onOpenRewards,
     onOpenMyKingdom: () -> Unit,
     onOpenArena: () -> Unit,
+    onRespondToBattle: (String, Boolean) -> Unit = { _, _ -> },
     onMarkNotificationRead: (String) -> Unit
 ) {
     var showNotificationsSheet by remember { mutableStateOf(false) }
@@ -168,6 +172,14 @@ fun HomeDashboardScreen(
                             style = MaterialTheme.typography.displayMedium.copy(fontWeight = FontWeight.ExtraBold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        Text(
+                            text = "Lifetime: %,d steps (≈ %s)".format(
+                                profile.totalSteps,
+                                RewardRules.formatInr(RewardRules.stepsToInr(profile.totalSteps))
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RoyalGold
+                        )
                     }
                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -256,7 +268,7 @@ fun HomeDashboardScreen(
                         color = Color.White
                     )
                     Text(
-                        text = "${profile.coins} Coins • Rewards",
+                        text = "${"%,d".format(profile.coins)} Coins • 50k st = ₹100",
                         style = MaterialTheme.typography.labelSmall,
                         color = RoyalGold,
                         maxLines = 1,
@@ -303,7 +315,7 @@ fun HomeDashboardScreen(
                         .testTag("home_watch_earn_card"),
                     cornerRadius = 18.dp,
                     contentPadding = PaddingValues(14.dp),
-                    onClick = onOpenRewards
+                    onClick = onWatchRewardedAd
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -346,6 +358,78 @@ fun HomeDashboardScreen(
                                 color = NeonCyan,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3c. Incoming Battle Challenge Strip (shown whenever another user challenges you)
+        if (incomingPendingBattles.isNotEmpty()) {
+            item {
+                val invite = incomingPendingBattles.first()
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth().testTag("home_incoming_battle_card"),
+                    goldBorder = true,
+                    onClick = onOpenArena
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "⚔️ INCOMING BATTLE CHALLENGE",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = RoyalGold
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = "${invite.attackerName} (${invite.attackerKingdomName}) wants to battle with you!",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Icon(Icons.Filled.Shield, contentDescription = null, tint = RoyalGold, modifier = Modifier.size(24.dp))
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = RoyalGold,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onRespondToBattle(invite.id, true) }
+                                    .testTag("home_accept_battle_btn")
+                            ) {
+                                Text(
+                                    text = "Accept Battle",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = Color(0xFF1A1000),
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = DangerCrimson.copy(alpha = 0.18f),
+                                border = BorderStroke(1.dp, DangerCrimson),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onRespondToBattle(invite.id, false) }
+                                    .testTag("home_decline_battle_btn")
+                            ) {
+                                Text(
+                                    text = "Decline",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = DangerCrimson,
+                                    modifier = Modifier.padding(vertical = 10.dp),
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }

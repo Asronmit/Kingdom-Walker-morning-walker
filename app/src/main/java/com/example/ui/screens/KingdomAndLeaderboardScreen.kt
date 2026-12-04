@@ -193,7 +193,9 @@ fun MyKingdomScreen(
     var showCustomizeDialog by remember { mutableStateOf(false) }
     var mapZoom by remember { mutableFloatStateOf(15.8f) }
     var mapPan by remember { mutableStateOf(Offset.Zero) }
-    val (deviceLoc, _) = rememberLiveDeviceLocation(enabled = true)
+    val (deviceLoc, _) = rememberLiveDeviceLocation(
+        enabled = savedMapLoc == null && myTerritories.isEmpty()
+    )
 
     val useSavedPin = savedMapLoc != null
     val effectivePoint = if (useSavedPin) savedMapLoc?.toGeoPoint() else (deviceLoc.point ?: savedMapLoc?.toGeoPoint())
@@ -339,21 +341,21 @@ fun MyKingdomScreen(
     }
 
     if (showCustomizeDialog) {
-        var newName by remember { mutableStateOf(profile.kingdomName) }
-        var newColor by remember { mutableStateOf(profile.bannerColor) }
-        var newEmblem by remember { mutableStateOf(profile.bannerEmblem) }
+        var newName by remember(profile.kingdomName) { mutableStateOf(profile.kingdomName) }
+        var newColor by remember(profile.bannerColor) { mutableStateOf(profile.bannerColor) }
+        var newEmblem by remember(profile.bannerEmblem) { mutableStateOf(profile.bannerEmblem) }
         val colors = listOf("purple" to TerritoryPurple, "gold" to RoyalGold, "blue" to TerritoryBlue, "red" to TerritoryRed, "green" to TerritoryGreen)
 
         AlertDialog(
             onDismissRequest = { showCustomizeDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Customize Kingdom", color = RoyalGold) },
+            title = { Text("Customize Kingdom & Territory", color = RoyalGold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     OutlinedTextField(
                         value = newName,
                         onValueChange = { newName = it },
-                        label = { Text("Kingdom Name") },
+                        label = { Text("Kingdom / Territory Name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )

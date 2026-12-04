@@ -435,9 +435,34 @@ fun signInWithEmail(
     }
 }
 
+/**
+ * Holds user-entered registration name and kingdom/territory name across the Firebase Auth
+ * state transition so AuthStateListener never falls back to "Walker" or the email prefix.
+ */
+object PendingRegistrationData {
+    @Volatile
+    var fullName: String? = null
+        private set
+
+    @Volatile
+    var kingdomName: String? = null
+        private set
+
+    fun set(fullName: String?, kingdomName: String?) {
+        this.fullName = fullName?.trim()?.takeIf { it.isNotBlank() }
+        this.kingdomName = kingdomName?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    fun clear() {
+        fullName = null
+        kingdomName = null
+    }
+}
+
 fun registerWithEmail(
     context: Context,
     fullName: String,
+    kingdomName: String = "",
     email: String,
     password: String,
     scope: CoroutineScope,
@@ -445,9 +470,14 @@ fun registerWithEmail(
     onAuthError: (String) -> Unit
 ) {
     val cleanName = fullName.trim()
+    val cleanKingdomRaw = kingdomName.trim()
     val cleanEmail = email.trim()
     if (cleanName.length < 2) {
         onAuthError("Please enter your full name (at least 2 characters).")
+        return
+    }
+    if (cleanKingdomRaw.isNotEmpty() && cleanKingdomRaw.length < 2) {
+        onAuthError("Kingdom / Territory name must be at least 2 characters.")
         return
     }
     if (!android.util.Patterns.EMAIL_ADDRESS.matcher(cleanEmail).matches()) {
@@ -458,7 +488,10 @@ fun registerWithEmail(
         onAuthError("Password must be at least 6 characters.")
         return
     }
+    val resolvedKingdom = cleanKingdomRaw.ifBlank { "${cleanName.substringBefore(" ")}'s Kingdom" }
     val localPrefs = LocalPreferences(context.applicationContext)
+    // Store BEFORE createUserWithEmailAndPassword so AuthStateListener immediately receives the exact entered name & territory
+    PendingRegistrationData.set(cleanName, resolvedKingdom)
     scope.launch {
         try {
             withContext(NonCancellable) {
@@ -474,8 +507,10 @@ fun registerWithEmail(
             }
             onAuthSuccess()
         } catch (e: CancellationException) {
+            PendingRegistrationData.clear()
             throw e
         } catch (e: Exception) {
+            PendingRegistrationData.clear()
             onAuthError(mapEmailAuthError(e, isRegister = true))
         }
     }
@@ -512,6 +547,7 @@ fun startPhoneOtpVerification(
     context: Context,
     phoneNumberE164: String,
     pendingDisplayName: String?,
+    pendingKingdomName: String? = null,
     resendToken: PhoneAuthProvider.ForceResendingToken? = null,
     scope: CoroutineScope,
     onCodeSent: (verificationId: String, token: PhoneAuthProvider.ForceResendingToken) -> Unit,
@@ -538,6 +574,7 @@ fun startPhoneOtpVerification(
                     context = context,
                     credential = credential,
                     pendingDisplayName = pendingDisplayName,
+                    pendingKingdomName = pendingKingdomName,
                     onAuthSuccess = onAuthSuccess,
                     onAuthError = onAuthError
                 )
@@ -591,6 +628,7 @@ fun verifyPhoneOtpCode(
     verificationId: String,
     smsCode: String,
     pendingDisplayName: String?,
+    pendingKingdomName: String? = null,
     scope: CoroutineScope,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit
@@ -606,6 +644,7 @@ fun verifyPhoneOtpCode(
             context = context,
             credential = credential,
             pendingDisplayName = pendingDisplayName,
+            pendingKingdomName = pendingKingdomName,
             onAuthSuccess = onAuthSuccess,
             onAuthError = onAuthError
         )
@@ -616,13 +655,19 @@ private suspend fun signInWithPhoneCredential(
     context: Context,
     credential: PhoneAuthCredential,
     pendingDisplayName: String?,
+    pendingKingdomName: String? = null,
     onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit
 ) {
     val localPrefs = LocalPreferences(context.applicationContext)
+    val cleanName = pendingDisplayName?.trim().orEmpty()
+    val cleanKingdom = pendingKingdomName?.trim().orEmpty()
+    if (cleanName.isNotEmpty()) {
+        val resolvedKingdom = cleanKingdom.ifBlank { "${cleanName.substringBefore(" ")}'s Kingdom" }
+        PendingRegistrationData.set(cleanName, resolvedKingdom)
+    }
     try {
         val result = Firebase.auth.signInWithCredential(credential).await()
-        val cleanName = pendingDisplayName?.trim().orEmpty()
         if (cleanName.isNotEmpty() && result.user?.displayName.isNullOrBlank()) {
             try {
                 result.user?.updateProfile(
@@ -635,11 +680,14 @@ private suspend fun signInWithPhoneCredential(
         runCatching { localPrefs.savePhoneAuthSession() }
         onAuthSuccess()
     } catch (e: CancellationException) {
+        PendingRegistrationData.clear()
         throw e
     } catch (e: FirebaseAuthInvalidCredentialsException) {
+        PendingRegistrationData.clear()
         Log.w("Auth", "Invalid OTP code entered", e)
         onAuthError("Incorrect or expired OTP code. Please double-check and try again.")
     } catch (e: Exception) {
+        PendingRegistrationData.clear()
         Log.e("Auth", "Phone credential sign-in failed", e)
         onAuthError(e.localizedMessage ?: "OTP verification failed. Please try again.")
     }
@@ -651,6 +699,7 @@ fun performSignOut(
     context: Context? = null,
     onSignOutComplete: () -> Unit = {}
 ) {
+    PendingRegistrationData.clear()
     scope.launch {
         withContext(NonCancellable) {
             try {

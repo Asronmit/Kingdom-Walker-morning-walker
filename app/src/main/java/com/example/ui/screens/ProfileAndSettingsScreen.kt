@@ -24,11 +24,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.WorkspacePremium
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -60,7 +63,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.model.PayoutRequest
 import com.example.data.model.ProgressionRules
 import com.example.data.model.RewardRules
 import com.example.data.model.UserAchievement
@@ -81,7 +86,9 @@ fun ProfileAndSettingsScreen(
     profile: UserProfile,
     sessions: List<WalkingSession>,
     achievements: List<UserAchievement>,
+    payoutRequests: List<PayoutRequest> = emptyList(),
     billingState: SubscriptionBillingState,
+    onRequestPayout: (method: String, destination: String, amount: Double, onDone: () -> Unit) -> Unit = { _, _, _, onDone -> onDone() },
     onSubscribeMonthly: () -> Unit,
     onSubscribeYearly: () -> Unit,
     onRestoreSubscription: () -> Unit,
@@ -109,6 +116,7 @@ fun ProfileAndSettingsScreen(
     var showHelpDialog by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showProDialog by remember { mutableStateOf(false) }
+    var showUpiWithdrawDialog by remember { mutableStateOf(false) }
 
     // Zero-permission Android Photo Picker per Google Play Policy
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -137,7 +145,7 @@ fun ProfileAndSettingsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Profile Hero Card
+        // Profile Hero Card with all saved counts displayed
         item {
             GlassCard(modifier = Modifier.fillMaxWidth(), goldBorder = true) {
                 Row(
@@ -178,17 +186,195 @@ fun ProfileAndSettingsScreen(
                         )
                     }
                     IconButton(onClick = { showEditDialog = true }, modifier = Modifier.testTag("edit_profile_btn")) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Edit Profile", tint = RoyalGold)
+                        Icon(Icons.Filled.Edit, contentDescription = "Edit Name & Territory", tint = RoyalGold)
                     }
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = { showEditDialog = true },
+                    border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = RoyalGold.copy(alpha = 0.10f),
+                        contentColor = RoyalGold
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_name_territory_btn")
+                ) {
+                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Edit Name & Territory Name", fontWeight = FontWeight.SemiBold)
                 }
                 Spacer(Modifier.height(14.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    ProfileMetric("Today's Steps", "%,d".format(profile.todaySteps))
                     ProfileMetric("Lifetime Steps", "%,d".format(profile.totalSteps))
-                    ProfileMetric("Territory", ProgressionRules.formatArea(profile.totalAreaSqM))
-                    ProfileMetric("Cash Earned", RewardRules.formatInr(profile.totalCashEarned))
+                    ProfileMetric("Area Covered", ProgressionRules.formatArea(profile.totalAreaSqM))
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    ProfileMetric("Step Coins", "%,d".format(profile.coins))
+                    ProfileMetric("Wallet Balance", RewardRules.formatInr(RewardRules.totalWalletInr(profile)))
+                    ProfileMetric("Kingdom Zones", "${profile.territoryCount} Zones")
+                }
+            }
+        }
+
+        // UPI Withdrawals & Payout Status Card (Shows saved UPI ID & "Withdrawal Successful" when Admin sends money)
+        item {
+            val latestCompleted = payoutRequests.firstOrNull { it.isSuccessful }
+            val latestUpi = payoutRequests.firstOrNull()?.effectiveUpiId.orEmpty()
+            GlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("profile_upi_withdrawal_card"),
+                goldBorder = latestCompleted != null
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "UPI Withdrawal & Payout Status",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = RoyalGold
+                        )
+                        Text(
+                            text = "50,000 Steps = ₹100 • 5,000 Steps = 1,000 Coins = ₹10 • Available: ${RewardRules.formatInr(RewardRules.totalWalletInr(profile))}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldSuccess
+                        )
+                        if (latestUpi.isNotBlank()) {
+                            Text(
+                                text = "Saved UPI ID: $latestUpi",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeonCyan
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = { showUpiWithdrawDialog = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = RoyalGold, contentColor = MidnightNavy),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.testTag("profile_withdraw_upi_btn")
+                    ) {
+                        Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Withdraw", fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                if (latestCompleted != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = EmeraldSuccess.copy(alpha = 0.18f),
+                        border = BorderStroke(1.dp, EmeraldSuccess),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = null,
+                                tint = EmeraldSuccess,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Withdrawal Successful",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = EmeraldSuccess
+                                )
+                                Text(
+                                    text = "${RewardRules.formatInr(latestCompleted.cashAmount)} transferred to UPI ID: ${latestCompleted.effectiveUpiId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+                if (payoutRequests.isEmpty()) {
+                    Text(
+                        text = "50,000 Steps = 10,000 Coins = ₹100.00 (500 Steps = ₹1.00). Withdraw starting at ₹10.00 (5,000 Steps / 1,000 Coins) via UPI — Admin will send your payout and update your status here to Withdrawal Successful.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    payoutRequests.take(6).forEachIndexed { idx, req ->
+                        if (idx > 0) Spacer(Modifier.height(8.dp))
+                        val statusColor = when {
+                            req.isSuccessful -> EmeraldSuccess
+                            req.isDeclined -> DangerCrimson
+                            else -> RoyalGold
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF0C182D))
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${RewardRules.formatInr(req.cashAmount)} (${req.coinsRedeemed} Coins)",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "UPI ID: ${req.effectiveUpiId}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeonCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = statusColor.copy(alpha = 0.16f),
+                                border = BorderStroke(1.dp, statusColor.copy(alpha = 0.65f))
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (req.isSuccessful) Icons.Filled.CheckCircle else Icons.Filled.Schedule,
+                                        contentDescription = null,
+                                        tint = statusColor,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = req.displayStatusLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = statusColor
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -441,30 +627,89 @@ fun ProfileAndSettingsScreen(
     }
 
     if (showEditDialog) {
-        var name by remember { mutableStateOf(profile.fullName) }
-        var kingdom by remember { mutableStateOf(profile.kingdomName) }
-        var city by remember { mutableStateOf(profile.city) }
-        var country by remember { mutableStateOf(profile.country) }
+        var name by remember(profile.fullName) { mutableStateOf(profile.fullName) }
+        var kingdom by remember(profile.kingdomName) { mutableStateOf(profile.kingdomName) }
+        var city by remember(profile.city) { mutableStateOf(profile.city) }
+        var country by remember(profile.country) { mutableStateOf(profile.country) }
+        var editError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
             onDismissRequest = { showEditDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Edit Profile", color = RoyalGold) },
+            title = { Text("Edit Name & Territory", color = RoyalGold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name") }, singleLine = true)
-                    OutlinedTextField(value = kingdom, onValueChange = { kingdom = it }, label = { Text("Kingdom Name") }, singleLine = true)
-                    OutlinedTextField(value = city, onValueChange = { city = it }, label = { Text("City") }, singleLine = true)
-                    OutlinedTextField(value = country, onValueChange = { country = it }, label = { Text("Country") }, singleLine = true)
+                    Text(
+                        text = "Changes update your profile, kingdom, and map territory labels for all players.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it; editError = null },
+                        label = { Text("Your Full Name") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_full_name_input")
+                    )
+                    OutlinedTextField(
+                        value = kingdom,
+                        onValueChange = { kingdom = it; editError = null },
+                        label = { Text("Kingdom / Territory Name") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("edit_kingdom_name_input")
+                    )
+                    OutlinedTextField(
+                        value = city,
+                        onValueChange = { city = it },
+                        label = { Text("City") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = country,
+                        onValueChange = { country = it },
+                        label = { Text("Country") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (editError != null) {
+                        Text(
+                            text = editError ?: "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = DangerCrimson
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        onUpdateProfile(name, kingdom, profile.avatarId, profile.bannerColor, profile.bannerEmblem, city, profile.state, country)
-                        showEditDialog = false
+                        val trimmedName = name.trim()
+                        val trimmedKingdom = kingdom.trim()
+                        when {
+                            trimmedName.length < 2 -> editError = "Full name must be at least 2 characters."
+                            trimmedKingdom.length < 2 -> editError = "Kingdom / Territory name must be at least 2 characters."
+                            else -> {
+                                onUpdateProfile(
+                                    trimmedName,
+                                    trimmedKingdom,
+                                    profile.avatarId,
+                                    profile.bannerColor,
+                                    profile.bannerEmblem,
+                                    city.trim(),
+                                    profile.state,
+                                    country.trim()
+                                )
+                                showEditDialog = false
+                            }
+                        }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = RoyalGold, contentColor = MidnightNavy)
-                ) { Text("Save") }
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalGold, contentColor = MidnightNavy),
+                    modifier = Modifier.testTag("save_profile_changes_btn")
+                ) { Text("Save Changes", fontWeight = FontWeight.Bold) }
             },
             dismissButton = { TextButton(onClick = { showEditDialog = false }) { Text("Cancel") } }
         )
@@ -477,11 +722,25 @@ fun ProfileAndSettingsScreen(
             title = { Text("Step Kingdom Guide", color = RoyalGold) },
             text = {
                 Text(
-                    "• Walk daily to complete challenging Step Milestones (5k, 10k, 15k, 25k steps), Daily Check-Ins, and Bonus Quests.\n\n• Free users can also watch up to 10 rewarded ads per day in the Watch & Earn section (+15 Coins per ad).\n\n• Reach 100,000 Step Coins (1,000 Coins = ₹1.00) to convert and withdraw ₹100.00+ via UPI, PayPal, Bank, or Gift Card.\n\n• Upgrade to Step Kingdom Pro to remove all banner and video ads completely.",
+                    "• Earning Rate: 50,000 Steps = 10,000 Step Coins = ₹100.00 (500 Steps = 100 Coins = ₹1.00 • 5,000 Steps = 1,000 Coins = ₹10.00).\n\n• Walk daily to claim bonus Step Milestones (5k, 10k, 25k, 50k steps), Daily Check-Ins, and Territory Captures.\n\n• Free users can also watch up to 10 rewarded ads per day (+15 Coins per ad).\n\n• Withdraw starting from ₹10.00 (1,000 Coins / 5,000 Steps) up to ₹100.00+ via UPI. Your UPI ID is saved to the database so Admin can transfer your payout and update your profile status to Withdrawal Successful.\n\n• Upgrade to Step Kingdom Pro to remove all banner and video ads completely.",
                     style = MaterialTheme.typography.bodySmall
                 )
             },
             confirmButton = { TextButton(onClick = { showHelpDialog = false }) { Text("Close", color = RoyalGold) } }
+        )
+    }
+
+    if (showUpiWithdrawDialog) {
+        WithdrawCashDialog(
+            cashBalance = profile.cashBalance,
+            availableCoins = profile.coins,
+            defaultUpiId = payoutRequests.firstOrNull()?.effectiveUpiId.orEmpty(),
+            onDismiss = { showUpiWithdrawDialog = false },
+            onSubmit = { method, dest, amount ->
+                onRequestPayout(method, dest, amount) {
+                    showUpiWithdrawDialog = false
+                }
+            }
         )
     }
 

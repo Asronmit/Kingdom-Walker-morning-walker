@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
@@ -139,6 +140,7 @@ fun AuthScreen(
     var countryDropdownOpen by remember { mutableStateOf(false) }
 
     var registerFullName by remember { mutableStateOf("") }
+    var registerKingdomName by remember { mutableStateOf("") }
     var emailInput by remember { mutableStateOf("") }
     var passwordInput by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
@@ -340,15 +342,34 @@ fun AuthScreen(
                                     value = registerFullName,
                                     onValueChange = { registerFullName = it; errorMessage = null },
                                     label = { Text("Full Name") },
+                                    placeholder = { Text("Enter your real name", color = Color(0x66A7B7D4)) },
                                     leadingIcon = {
                                         Icon(Icons.Filled.Person, contentDescription = null, tint = RoyalGold)
                                     },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                     singleLine = true,
                                     colors = fieldColors,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("email_register_name_input")
+                                )
+                                Spacer(Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = registerKingdomName,
+                                    onValueChange = { registerKingdomName = it; errorMessage = null },
+                                    label = { Text("Kingdom / Territory Name") },
+                                    placeholder = { Text("e.g. Roshan Empire", color = Color(0x66A7B7D4)) },
+                                    leadingIcon = {
+                                        Icon(Icons.Filled.Flag, contentDescription = null, tint = RoyalGold)
+                                    },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                    singleLine = true,
+                                    colors = fieldColors,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("email_register_kingdom_input")
                                 )
                                 Spacer(Modifier.height(10.dp))
                             }
@@ -377,6 +398,7 @@ fun AuthScreen(
                                     registerWithEmail(
                                         context = context,
                                         fullName = registerFullName,
+                                        kingdomName = registerKingdomName,
                                         email = emailInput,
                                         password = passwordInput,
                                         scope = scope,
@@ -523,6 +545,7 @@ fun AuthScreen(
                                                 value = registerFullName,
                                                 onValueChange = { registerFullName = it; errorMessage = null },
                                                 label = { Text("Full Name") },
+                                                placeholder = { Text("Enter your real name", color = Color(0x66A7B7D4)) },
                                                 leadingIcon = {
                                                     Icon(Icons.Filled.Person, contentDescription = null, tint = RoyalGold)
                                                 },
@@ -532,6 +555,22 @@ fun AuthScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .testTag("auth_register_name_input")
+                                            )
+                                            Spacer(Modifier.height(10.dp))
+                                            OutlinedTextField(
+                                                value = registerKingdomName,
+                                                onValueChange = { registerKingdomName = it; errorMessage = null },
+                                                label = { Text("Kingdom / Territory Name") },
+                                                placeholder = { Text("e.g. Roshan Empire", color = Color(0x66A7B7D4)) },
+                                                leadingIcon = {
+                                                    Icon(Icons.Filled.Flag, contentDescription = null, tint = RoyalGold)
+                                                },
+                                                singleLine = true,
+                                                colors = fieldColors,
+                                                shape = RoundedCornerShape(14.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("phone_register_kingdom_input")
                                             )
                                             Spacer(Modifier.height(10.dp))
                                         }
@@ -623,6 +662,7 @@ fun AuthScreen(
                                                     context = context,
                                                     phoneNumberE164 = formattedE164,
                                                     pendingDisplayName = registerFullName.trim().ifBlank { null },
+                                                    pendingKingdomName = registerKingdomName.trim().ifBlank { null },
                                                     scope = scope,
                                                     onCodeSent = { verId, token ->
                                                         isSendingOtp = false
@@ -709,6 +749,7 @@ fun AuthScreen(
                                                         verificationId = verId,
                                                         smsCode = otpCode,
                                                         pendingDisplayName = registerFullName.trim().ifBlank { null },
+                                                        pendingKingdomName = registerKingdomName.trim().ifBlank { null },
                                                         scope = scope,
                                                         onAuthSuccess = {
                                                             isVerifyingOtp = false
@@ -1053,8 +1094,15 @@ fun KingdomSetupScreen(
         country: String
     ) -> Unit
 ) {
-    var fullName by remember { mutableStateOf(defaultName.ifBlank { "Walker" }) }
-    var kingdomName by remember { mutableStateOf("${defaultName.substringBefore(" ").ifBlank { "Sunrise" }}'s Kingdom") }
+    val cleanedDefaultName = defaultName.trim().takeUnless {
+        it.isBlank() || it.equals("Walker", ignoreCase = true) || it.equals("Royal Walker", ignoreCase = true)
+    }.orEmpty()
+    var fullName by remember { mutableStateOf(cleanedDefaultName) }
+    var kingdomName by remember {
+        mutableStateOf(
+            if (cleanedDefaultName.isNotBlank()) "${cleanedDefaultName.substringBefore(" ")}'s Kingdom" else ""
+        )
+    }
     var city by remember { mutableStateOf("") }
     var country by remember { mutableStateOf("") }
     var avatarId by remember { mutableStateOf("royal_knight") }
@@ -1130,7 +1178,8 @@ fun KingdomSetupScreen(
             OutlinedTextField(
                 value = fullName,
                 onValueChange = { fullName = it; validationError = null },
-                label = { Text("Your Name") },
+                label = { Text("Your Full Name") },
+                placeholder = { Text("Enter your name", color = Color(0x66A7B7D4)) },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth().testTag("setup_fullname_input")
@@ -1139,7 +1188,8 @@ fun KingdomSetupScreen(
             OutlinedTextField(
                 value = kingdomName,
                 onValueChange = { kingdomName = it; validationError = null },
-                label = { Text("Kingdom Name") },
+                label = { Text("Kingdom / Territory Name") },
+                placeholder = { Text("e.g. Roshan Empire", color = Color(0x66A7B7D4)) },
                 singleLine = true,
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth().testTag("setup_kingdom_input")

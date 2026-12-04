@@ -75,6 +75,10 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.R
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.ui.draw.scale
+import com.example.data.model.Battle
 import com.example.data.model.ProgressionRules
 import com.example.ui.theme.DangerCrimson
 import com.example.ui.theme.EmeraldSuccess
@@ -524,8 +528,15 @@ fun TerritoryCapturedDialog(
                     }
 
                     Spacer(Modifier.height(16.dp))
+                    if (data.territory.ownerDisplayName.isNotBlank() || data.territory.kingdomName.isNotBlank()) {
+                        CaptureStatRow(
+                            "Kingdom & Sovereign",
+                            "${data.territory.ownerDisplayName.ifBlank { "Sovereign" }} • ${data.territory.kingdomName}",
+                            Color.White
+                        )
+                    }
                     CaptureStatRow("Area Captured", ProgressionRules.formatArea(data.territory.areaSqM), RoyalGold)
-                    CaptureStatRow("Steps Completed", "%,d".format(data.territory.stepsUsed), Color.White)
+                    CaptureStatRow("Steps Saved", "%,d".format(data.territory.stepsUsed), Color.White)
                     CaptureStatRow("Distance Walked", ProgressionRules.formatDistance(data.territory.distanceMeters), NeonCyan)
                     CaptureStatRow("XP Earned", "+${data.xpEarned} XP", EmeraldSuccess)
                     CaptureStatRow("Updated Kingdom Size", ProgressionRules.formatArea(data.updatedTotalAreaSqM), RoyalGold)
@@ -635,6 +646,12 @@ fun BattleChallengeDialog(
 
                 Column(modifier = Modifier.padding(20.dp)) {
                     Text("Challenge Rules", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "Both you and ${prompt.defenderName} will be notified immediately. Your 24-hour battle starts as soon as ${prompt.defenderName} accepts!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = RoyalGold
+                    )
                     Spacer(Modifier.height(10.dp))
                     CaptureStatRow("Contested Territory", ProgressionRules.formatArea(prompt.contestedAreaSqM), RoyalGold)
                     CaptureStatRow("Duration", "24 Hours", Color.White)
@@ -643,7 +660,7 @@ fun BattleChallengeDialog(
                     CaptureStatRow("Reward", "Territory + 650 XP + 250 Gold", EmeraldSuccess)
                     Spacer(Modifier.height(18.dp))
                     RoyalGoldButton(
-                        text = "Accept Challenge",
+                        text = "Send Battle Challenge",
                         onClick = onAccept,
                         modifier = Modifier.fillMaxWidth(),
                         testTag = "accept_battle_challenge_btn"
@@ -654,6 +671,397 @@ fun BattleChallengeDialog(
                         modifier = Modifier.fillMaxWidth().testTag("decline_battle_challenge_btn")
                     ) {
                         Text("Maybe Later", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun IncomingBattleInviteDialog(
+    battle: Battle,
+    onAccept: () -> Unit,
+    onDecline: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val infinite = rememberInfiniteTransition(label = "incoming_battle_pulse")
+    val pulseScale by infinite.animateFloat(
+        initialValue = 0.96f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "pulse_scale"
+    )
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xEB050B16))
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                goldBorder = true,
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth().height(180.dp)) {
+                    Image(
+                        painter = painterResource(id = R.drawable.img_battle_arena_1796186242966),
+                        contentDescription = "Incoming Battle Challenge",
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brush.verticalGradient(listOf(Color(0x5507111F), MidnightNavy)))
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = DangerCrimson.copy(alpha = 0.28f),
+                            border = BorderStroke(1.dp, RoyalGold)
+                        ) {
+                            Text(
+                                text = "⚔️ INCOMING BATTLE REQUEST",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                color = RoyalGold,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                            )
+                        }
+                        Text(
+                            text = "${battle.attackerName} wants to battle with you!",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            textAlign = TextAlign.Center
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                AvatarBadge(battle.attackerAvatarId, battle.attackerName, size = 56.dp, borderColor = TerritoryRed)
+                                Spacer(Modifier.height(4.dp))
+                                Text(battle.attackerName, style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1)
+                                Text(battle.attackerKingdomName, style = MaterialTheme.typography.labelSmall, color = TerritoryRed, maxLines = 1)
+                            }
+                            Text(
+                                text = "VS",
+                                style = MaterialTheme.typography.headlineLarge.copy(fontWeight = FontWeight.ExtraBold),
+                                color = RoyalGold,
+                                modifier = Modifier.scale(pulseScale)
+                            )
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                AvatarBadge(battle.defenderAvatarId, battle.defenderName, size = 56.dp, borderColor = RoyalGold)
+                                Spacer(Modifier.height(4.dp))
+                                Text(battle.defenderName, style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1)
+                                Text(battle.defenderKingdomName, style = MaterialTheme.typography.labelSmall, color = RoyalGold, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+
+                Column(modifier = Modifier.padding(20.dp)) {
+                    CaptureStatRow("Challenger Kingdom", battle.attackerKingdomName, TerritoryRed)
+                    CaptureStatRow("Contested Area", ProgressionRules.formatArea(battle.contestedAreaSqM), RoyalGold)
+                    CaptureStatRow("Battle Duration", "24 Hours", Color.White)
+                    CaptureStatRow("Victory Reward", "Territory + 650 XP + 250 Coins", EmeraldSuccess)
+                    Spacer(Modifier.height(18.dp))
+                    RoyalGoldButton(
+                        text = "Accept Battle",
+                        onClick = onAccept,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "incoming_accept_battle_btn"
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onDecline,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("incoming_decline_battle_btn"),
+                        shape = RoundedCornerShape(28.dp),
+                        border = BorderStroke(1.dp, DangerCrimson)
+                    ) {
+                        Text(
+                            text = "Decline Battle",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = DangerCrimson
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun BattleStartedAnimationDialog(
+    battle: Battle,
+    currentUserId: String,
+    onStartWalkingNow: () -> Unit,
+    onViewBattleArena: () -> Unit
+) {
+    val infinite = rememberInfiniteTransition(label = "battle_start_fx")
+    val spin by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(tween(7000, easing = LinearEasing), RepeatMode.Restart),
+        label = "battle_spin"
+    )
+    val clashPulse by infinite.animateFloat(
+        initialValue = 0.92f,
+        targetValue = 1.14f,
+        animationSpec = infiniteRepeatable(tween(650, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+        label = "clash_pulse"
+    )
+    val shockwave by infinite.animateFloat(
+        initialValue = 0.15f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(tween(1500, easing = FastOutSlowInEasing), RepeatMode.Restart),
+        label = "shockwave"
+    )
+
+    val isAttacker = battle.attackerId == currentUserId
+    val yourName = if (isAttacker) battle.attackerName else battle.defenderName
+    val yourKingdom = if (isAttacker) battle.attackerKingdomName else battle.defenderKingdomName
+    val yourAvatar = if (isAttacker) battle.attackerAvatarId else battle.defenderAvatarId
+    val rivalName = if (isAttacker) battle.defenderName else battle.attackerName
+    val rivalKingdom = if (isAttacker) battle.defenderKingdomName else battle.attackerKingdomName
+    val rivalAvatar = if (isAttacker) battle.defenderAvatarId else battle.attackerAvatarId
+
+    Dialog(
+        onDismissRequest = onViewBattleArena,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xF2040914))
+                .padding(20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            // High-energy animated battle clash rays, shockwave rings & fiery sparks
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val center = Offset(size.width / 2f, size.height * 0.36f)
+                val rayCount = 16
+                for (i in 0 until rayCount) {
+                    val angle = ((i * 360f / rayCount) + spin) * PI / 180.0
+                    val end = Offset(
+                        x = center.x + (size.width * 0.85f * cos(angle)).toFloat(),
+                        y = center.y + (size.width * 0.85f * sin(angle)).toFloat()
+                    )
+                    drawLine(
+                        color = if (i % 2 == 0) RoyalGold.copy(alpha = 0.11f) else DangerCrimson.copy(alpha = 0.09f),
+                        start = center,
+                        end = end,
+                        strokeWidth = 26f
+                    )
+                }
+
+                // Expanding shockwave rings
+                drawCircle(
+                    color = RoyalGold.copy(alpha = (1f - shockwave) * 0.45f),
+                    radius = size.width * 0.48f * shockwave,
+                    center = center,
+                    style = Stroke(width = 6f)
+                )
+                drawCircle(
+                    color = DangerCrimson.copy(alpha = (1f - shockwave) * 0.35f),
+                    radius = size.width * 0.34f * shockwave,
+                    center = center,
+                    style = Stroke(width = 4f)
+                )
+
+                // Floating battle embers
+                val emberColors = listOf(RoyalGold, DangerCrimson, NeonCyan, TerritoryPurple, EmeraldSuccess)
+                for (c in 0 until 28) {
+                    val x = ((c * 149 + spin * 1.8f) % size.width)
+                    val y = ((c * 103 + spin * 2.6f) % size.height)
+                    drawCircle(
+                        color = emberColors[c % emberColors.size].copy(alpha = 0.82f),
+                        radius = 5f + (c % 6),
+                        center = Offset(x, y)
+                    )
+                }
+            }
+
+            GlassCard(
+                modifier = Modifier.fillMaxWidth(),
+                goldBorder = true,
+                cornerRadius = 26.dp,
+                contentPadding = PaddingValues(22.dp)
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    // Glowing Animated Clash Shield Header
+                    Box(
+                        modifier = Modifier
+                            .scale(clashPulse)
+                            .size(74.dp)
+                            .clip(CircleShape)
+                            .background(
+                                Brush.radialGradient(
+                                    listOf(RoyalGold, DangerCrimson, TerritoryPurple)
+                                )
+                            )
+                            .border(2.5.dp, Color.White, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Shield,
+                            contentDescription = "Battle Started",
+                            tint = Color.White,
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(DangerCrimson, TerritoryPurple, RoyalGoldDeep)
+                                )
+                            )
+                            .border(1.5.dp, RoyalGold, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 20.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "⚔️ YOUR BATTLE IS STARTED! ⚔️",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold),
+                            color = Color.White,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "24-Hour Live Step Showdown Has Begun!",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = RoyalGold,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(Modifier.height(18.dp))
+
+                    // Clashing Avatars Box
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFF0A172B),
+                        border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 16.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                AvatarBadge(yourAvatar, yourName, size = 62.dp, borderColor = NeonCyan)
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = "$yourName (You)",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = yourKingdom,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = NeonCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .scale(clashPulse)
+                                    .size(52.dp)
+                                    .clip(CircleShape)
+                                    .background(Brush.linearGradient(listOf(RoyalGold, DangerCrimson)))
+                                    .border(2.dp, Color.White, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "VS",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = MidnightNavy
+                                )
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                AvatarBadge(rivalAvatar, rivalName, size = 62.dp, borderColor = TerritoryRed)
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = rivalName,
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = rivalKingdom,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TerritoryRed,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(16.dp))
+                    CaptureStatRow("Contested Zone", ProgressionRules.formatArea(battle.contestedAreaSqM), RoyalGold)
+                    CaptureStatRow("Countdown Timer", "24:00:00 Live", NeonCyan)
+                    CaptureStatRow("Winner Prize", "+650 XP • +250 Coins • Territory", EmeraldSuccess)
+
+                    Spacer(Modifier.height(20.dp))
+                    RoyalGoldButton(
+                        text = "Start Walking & Battle Now!",
+                        onClick = onStartWalkingNow,
+                        modifier = Modifier.fillMaxWidth(),
+                        testTag = "battle_started_walk_now_btn"
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = onViewBattleArena,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("battle_started_view_arena_btn")
+                    ) {
+                        Text(
+                            text = "View Battle Arena",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = NeonCyan
+                        )
                     }
                 }
             }

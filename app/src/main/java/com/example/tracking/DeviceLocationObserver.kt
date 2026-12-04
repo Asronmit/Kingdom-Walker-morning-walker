@@ -20,6 +20,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.model.GeoPointData
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -93,8 +96,9 @@ fun isHardcodedEmulatorCoordinate(lat: Double, lng: Double): Boolean {
 }
 
 /**
- * Observes the real device GPS / Wi-Fi / Cell location via both FusedLocationProviderClient and
- * Android LocationManager, cleaning up all listeners automatically on dispose.
+ * Battery-optimized, lifecycle-aware device location observer using Play Services
+ * FusedLocationProviderClient only (no redundant LocationManager GPS/Network listeners).
+ * Automatically stops location updates when the screen/app pauses or enters background.
  */
 @SuppressLint("MissingPermission")
 @Composable
@@ -103,9 +107,25 @@ fun rememberLiveDeviceLocation(
     permissionGrantTrigger: Int = 0
 ): Pair<DeviceLocationState, () -> Unit> {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val fusedClient = remember(context) {
         LocationServices.getFusedLocationProviderClient(context)
     }
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isLifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var refreshNonce by remember { mutableIntStateOf(0) }
     var state by remember {
         mutableStateOf(
@@ -151,14 +171,16 @@ fun rememberLiveDeviceLocation(
         )
     }
 
-    DisposableEffect(enabled, permissionGrantTrigger, refreshNonce) {
+    val shouldObserve = enabled && isLifecycleResumed
+
+    DisposableEffect(shouldObserve, permissionGrantTrigger, refreshNonce) {
         val permitted = context.hasDeviceLocationPermission()
         val locManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         val gpsEnabled = runCatching { locManager?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true }.getOrDefault(false)
         val netEnabled = runCatching { locManager?.isProviderEnabled(LocationManager.NETWORK_PROVIDER) == true }.getOrDefault(false)
         val gpsOrNetOn = gpsEnabled || netEnabled
 
-        if (!enabled || !permitted) {
+        if (!shouldObserve || !permitted) {
             state = state.copy(
                 hasPermission = permitted,
                 isLocating = false,
@@ -172,34 +194,22 @@ fun rememberLiveDeviceLocation(
                 locationServicesOff = !gpsOrNetOn
             )
 
-            // 1. Seed immediately from Android LocationManager last known fix (GPS / Network / Passive)
-            runCatching {
-                val candidates = listOfNotNull(
-                    locManager?.getLastKnownLocation(LocationManager.GPS_PROVIDER),
-                    locManager?.getLastKnownLocation(LocationManager.NETWORK_PROVIDER),
-                    locManager?.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
-                ).filter { !isHardcodedEmulatorCoordinate(it.latitude, it.longitude) }
-                candidates.maxByOrNull { it.time }?.let { applyLocation(it, isFreshLiveUpdate = false) }
-            }
-
-            // 2. Seed from Play Services FusedLocationProvider lastLocation
+            // 1. Seed immediately from zero-power cached Play Services lastLocation
             runCatching {
                 fusedClient.lastLocation.addOnSuccessListener { loc ->
                     if (loc != null) applyLocation(loc, isFreshLiveUpdate = false)
                 }
             }
 
-            // 3. Request fast balanced (Wi-Fi/Cell) AND high-accuracy (GPS) immediate fixes
-            val balancedToken = CancellationTokenSource()
-            val highAccToken = CancellationTokenSource()
-            runCatching {
-                fusedClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, balancedToken.token)
-                    .addOnSuccessListener { fresh ->
-                        if (fresh != null) applyLocation(fresh, isFreshLiveUpdate = true)
-                    }
+            // 2. Request a single immediate fix (high-accuracy only on manual refresh, balanced otherwise)
+            val singleFixToken = CancellationTokenSource()
+            val singleFixPriority = if (refreshNonce > 0) {
+                Priority.PRIORITY_HIGH_ACCURACY
+            } else {
+                Priority.PRIORITY_BALANCED_POWER_ACCURACY
             }
             runCatching {
-                fusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, highAccToken.token)
+                fusedClient.getCurrentLocation(singleFixPriority, singleFixToken.token)
                     .addOnSuccessListener { fresh ->
                         if (fresh != null) {
                             applyLocation(fresh, isFreshLiveUpdate = true)
@@ -212,10 +222,12 @@ fun rememberLiveDeviceLocation(
                     }
             }
 
-            // 4. Subscribe to live continuous Play Services FusedLocation updates
-            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2500L)
-                .setMinUpdateIntervalMillis(1200L)
-                .setMinUpdateDistanceMeters(1f)
+            // 3. Low-power balanced updates while browsing the map (15s interval, 15m displacement)
+            // High-accuracy tracking is handled exclusively by StepTrackingService during active walks.
+            val request = LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 15_000L)
+                .setMinUpdateIntervalMillis(8_000L)
+                .setMaxUpdateDelayMillis(20_000L)
+                .setMinUpdateDistanceMeters(15f)
                 .build()
 
             val fusedCallback = object : LocationCallback() {
@@ -227,38 +239,9 @@ fun rememberLiveDeviceLocation(
                 fusedClient.requestLocationUpdates(request, fusedCallback, Looper.getMainLooper())
             }
 
-            // 5. Also listen to Android LocationManager (GPS + Network) so indoor/offline phones lock fast
-            val nativeListener = LocationListener { loc ->
-                applyLocation(loc, isFreshLiveUpdate = true)
-            }
-            runCatching {
-                if (gpsEnabled) {
-                    locManager?.requestLocationUpdates(
-                        LocationManager.GPS_PROVIDER,
-                        2500L,
-                        1f,
-                        nativeListener,
-                        Looper.getMainLooper()
-                    )
-                }
-            }
-            runCatching {
-                if (netEnabled) {
-                    locManager?.requestLocationUpdates(
-                        LocationManager.NETWORK_PROVIDER,
-                        3000L,
-                        5f,
-                        nativeListener,
-                        Looper.getMainLooper()
-                    )
-                }
-            }
-
             onDispose {
-                runCatching { balancedToken.cancel() }
-                runCatching { highAccToken.cancel() }
+                runCatching { singleFixToken.cancel() }
                 runCatching { fusedClient.removeLocationUpdates(fusedCallback) }
-                runCatching { locManager?.removeUpdates(nativeListener) }
             }
         }
     }

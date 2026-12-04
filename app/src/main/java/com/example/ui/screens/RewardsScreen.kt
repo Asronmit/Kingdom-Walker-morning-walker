@@ -92,6 +92,7 @@ fun RewardsScreen(
     onClaimStepMilestone: (StepMilestone) -> Unit,
     onClaimChallenge: (DailyChallenge) -> Unit,
     onWatchRewardedAd: () -> Unit,
+    onTriggerActionAd: (String) -> Unit = {},
     onOpenProUpgrade: () -> Unit,
     onConvertCoinsToCash: (Long) -> Unit,
     onRequestPayout: (method: String, destination: String, amount: Double, onDone: () -> Unit) -> Unit
@@ -106,7 +107,7 @@ fun RewardsScreen(
     val adsWatchedToday = RewardRules.effectiveAdsWatchedToday(profile, todayEpoch)
     val adsRemainingToday = (RewardRules.MAX_DAILY_REWARDED_ADS - adsWatchedToday).coerceAtLeast(0)
     val effectiveTotalCoinsForGoal = profile.coins + RewardRules.inrToCoins(profile.cashBalance)
-    val goalProgress = (effectiveTotalCoinsForGoal.toFloat() / RewardRules.MIN_WITHDRAWAL_COINS.toFloat()).coerceIn(0f, 1f)
+    val goalProgress = (effectiveTotalCoinsForGoal.toFloat() / RewardRules.TARGET_COINS_FOR_100_INR.toFloat()).coerceIn(0f, 1f)
     val liveWalletInr = RewardRules.totalWalletInr(profile)
     val totalEarnedInr = RewardRules.totalEarnedInr(profile)
 
@@ -136,7 +137,7 @@ fun RewardsScreen(
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "Collect 100,000 Step Coins to convert & withdraw ₹100.00",
+                        text = "50,000 Steps = ₹100.00 • Withdraw from ₹10.00 (5,000 Steps / 1,000 Coins)",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -160,7 +161,7 @@ fun RewardsScreen(
             }
         }
 
-        // 1. Clean Earnings Wallet Card + 100,000 Coin Withdrawal Progress
+        // 1. Clean Earnings Wallet Card + 1,000 Coin (₹10.00) Withdrawal Progress
         item {
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
@@ -186,7 +187,7 @@ fun RewardsScreen(
                         )
                         Text(
                             text = if (profile.cashBalance > 0.0) {
-                                "Withdrawable Cash: ${RewardRules.formatInr(profile.cashBalance)} • Total earned: ${RewardRules.formatInr(totalEarnedInr)}"
+                                "Converted Cash: ${RewardRules.formatInr(profile.cashBalance)} • Total earned: ${RewardRules.formatInr(totalEarnedInr)}"
                             } else {
                                 "Total earned: ${RewardRules.formatInr(totalEarnedInr)}"
                             },
@@ -233,14 +234,14 @@ fun RewardsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Withdrawal Goal: 100,000 Coins (₹100)",
+                        text = "₹100 Goal: 50,000 Steps / 10,000 Coins",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.85f)
                     )
                     Text(
                         text = "${(goalProgress * 100f).toInt()}%",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = RoyalGold
+                        color = if (effectiveTotalCoinsForGoal >= RewardRules.MIN_WITHDRAWAL_COINS) EmeraldSuccess else RoyalGold
                     )
                 }
                 Spacer(Modifier.height(5.dp))
@@ -255,7 +256,7 @@ fun RewardsScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Rate: 1,000 Step Coins = ₹1.00 • Min. withdrawal: 100,000 Coins (₹100.00)",
+                    text = "50,000 Steps = ₹100 • 5,000 Steps = 1,000 Coins = ₹10 • 500 Steps = ₹1",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -284,7 +285,10 @@ fun RewardsScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { showConvertDialog = true },
+                        onClick = {
+                            onTriggerActionAd("convert_button_click")
+                            showConvertDialog = true
+                        },
                         enabled = !isBusy,
                         shape = RoundedCornerShape(24.dp),
                         border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.7f)),
@@ -302,7 +306,10 @@ fun RewardsScreen(
                         text = "Withdraw",
                         icon = Icons.Filled.AccountBalanceWallet,
                         enabled = !isBusy,
-                        onClick = { showWithdrawDialog = true },
+                        onClick = {
+                            onTriggerActionAd("withdraw_button_click")
+                            showWithdrawDialog = true
+                        },
                         modifier = Modifier.weight(1f),
                         testTag = "open_withdraw_cash_btn"
                     )
@@ -711,23 +718,23 @@ fun RewardsScreen(
             }
         }
 
-        // 6. Payout Requests & Recent History
+        // 6. Payout Requests & Live UPI Withdrawal Status
         item {
             GlassCard(modifier = Modifier.fillMaxWidth(), cornerRadius = 20.dp) {
-                Text("Withdrawal Requests", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                Text("UPI Withdrawal Requests", style = MaterialTheme.typography.titleMedium, color = Color.White)
                 Spacer(Modifier.height(8.dp))
                 if (payoutRequests.isEmpty()) {
                     Text(
-                        text = "No withdrawal requests yet. Reach 100,000 Step Coins, convert them to ₹100.00, and tap Withdraw.",
+                        text = "No withdrawal requests yet. Walk 5,000 steps (1,000 Coins = ₹10) up to 50,000 steps (10,000 Coins = ₹100), tap Withdraw, and enter your UPI ID.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 } else {
-                    payoutRequests.take(6).forEachIndexed { idx, req ->
+                    payoutRequests.take(10).forEachIndexed { idx, req ->
                         if (idx > 0) Spacer(Modifier.height(8.dp))
-                        val statusColor = when (req.status) {
-                            "PAID", "APPROVED" -> EmeraldSuccess
-                            "REJECTED" -> DangerCrimson
+                        val statusColor = when {
+                            req.isSuccessful -> EmeraldSuccess
+                            req.isDeclined -> DangerCrimson
                             else -> RoyalGold
                         }
                         Row(
@@ -742,34 +749,44 @@ fun RewardsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "${RewardRules.formatInr(req.cashAmount)} • ${req.payoutMethod}",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = Color.White
                                 )
                                 Text(
-                                    text = "${numFormat.format(req.coinsRedeemed)} Coins • ${req.payoutDestination}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    text = "UPI ID: ${req.effectiveUpiId}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = NeonCyan,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                Text(
+                                    text = "${numFormat.format(req.coinsRedeemed)} Coins redeemed",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
+                            Spacer(Modifier.width(8.dp))
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = statusColor.copy(alpha = 0.16f),
                                 border = BorderStroke(1.dp, statusColor.copy(alpha = 0.6f))
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = if (req.status == "PAID") Icons.Filled.CheckCircle else Icons.Filled.Schedule,
+                                        imageVector = if (req.isSuccessful) Icons.Filled.CheckCircle else Icons.Filled.Schedule,
                                         contentDescription = null,
                                         tint = statusColor,
                                         modifier = Modifier.size(13.dp)
                                     )
                                     Spacer(Modifier.width(4.dp))
-                                    Text(req.status, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                                    Text(
+                                        text = req.displayStatusLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = statusColor
+                                    )
                                 }
                             }
                         }
@@ -826,6 +843,7 @@ fun RewardsScreen(
         WithdrawCashDialog(
             cashBalance = profile.cashBalance,
             availableCoins = profile.coins,
+            defaultUpiId = payoutRequests.firstOrNull()?.effectiveUpiId.orEmpty(),
             onDismiss = { showWithdrawDialog = false },
             onSubmit = { method, dest, amount ->
                 onRequestPayout(method, dest, amount) {
@@ -843,7 +861,7 @@ private fun ConvertCoinsDialog(
     onConfirm: (Long) -> Unit
 ) {
     val numFormat = remember { NumberFormat.getIntegerInstance(Locale.US) }
-    val presets = listOf(100_000L, 200_000L, 500_000L)
+    val presets = listOf(1_000L, 2_000L, 5_000L, 10_000L)
     var selectedCoins by remember { mutableLongStateOf(RewardRules.MIN_COINS_TO_CONVERT) }
 
     AlertDialog(
@@ -875,8 +893,9 @@ private fun ConvertCoinsDialog(
                                 modifier = Modifier.padding(vertical = 8.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text("${amt / 1000}k", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                                Text("₹${(amt / 1000)}", style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
+                                Text("${amt / 1000}k c", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                                Text("₹${(amt / RewardRules.COINS_PER_INR)}", style = MaterialTheme.typography.labelSmall, color = EmeraldSuccess)
+                                Text("${(RewardRules.coinsToSteps(amt) / 1000)}k st", style = MaterialTheme.typography.labelSmall, color = NeonCyan)
                             }
                         }
                     }
@@ -884,7 +903,7 @@ private fun ConvertCoinsDialog(
                 if (availableCoins < RewardRules.MIN_COINS_TO_CONVERT) {
                     val needed = RewardRules.MIN_COINS_TO_CONVERT - availableCoins
                     Text(
-                        text = "Minimum conversion is 100,000 Step Coins (₹100.00). Walk or watch rewarded ads to earn ${numFormat.format(needed)} more coins.",
+                        text = "Rate: 50,000 Steps = 10,000 Coins = ₹100. Min. conversion: 1,000 Coins (₹10 / 5,000 Steps). Earn ${numFormat.format(needed)} more coins.",
                         style = MaterialTheme.typography.bodySmall,
                         color = RoyalGold
                     )
@@ -914,23 +933,23 @@ private fun ConvertCoinsDialog(
 }
 
 @Composable
-private fun WithdrawCashDialog(
+internal fun WithdrawCashDialog(
     cashBalance: Double,
     availableCoins: Long,
+    defaultUpiId: String = "",
     onDismiss: () -> Unit,
     onSubmit: (method: String, destination: String, amount: Double) -> Unit
 ) {
     val numFormat = remember { NumberFormat.getIntegerInstance(Locale.US) }
-    val totalAvailableInr = cashBalance + (availableCoins / 1000L).toDouble()
-    val methods = listOf("UPI", "PAYPAL", "BANK", "GIFT_CARD")
-    var selectedMethod by remember { mutableStateOf("UPI") }
-    var destination by remember { mutableStateOf("") }
+    val totalAvailableInr = cashBalance + RewardRules.coinsToInr(availableCoins)
+    val presetAmounts = listOf(10, 20, 50, 100)
+    var destination by remember { mutableStateOf(defaultUpiId) }
     var amountText by remember {
         mutableStateOf(
             if (totalAvailableInr >= RewardRules.MIN_PAYOUT_INR) {
-                String.format(Locale.US, "%.0f", totalAvailableInr)
+                String.format(Locale.US, "%.0f", totalAvailableInr.toInt().coerceAtLeast(10).toDouble())
             } else {
-                "100"
+                "10"
             }
         )
     }
@@ -945,21 +964,14 @@ private fun WithdrawCashDialog(
         unfocusedTextColor = Color.White
     )
 
-    val placeholder = when (selectedMethod) {
-        "UPI" -> "yourname@upi"
-        "PAYPAL" -> "you@example.com"
-        "BANK" -> "Account No. / IFSC"
-        else -> "Email for Gift Card"
-    }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = DeepSlateNavy,
-        title = { Text("Withdraw Cash", color = RoyalGold) },
+        title = { Text("Withdraw via UPI (50k Steps = ₹100)", color = RoyalGold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Wallet Value: ${RewardRules.formatInr(cashBalance + RewardRules.coinsToInr(availableCoins))} (${numFormat.format(availableCoins)} Coins) • Min. ₹100.00",
+                    text = "Available: ${RewardRules.formatInr(totalAvailableInr)} (${numFormat.format(availableCoins)} Coins) • 500 Steps = 100 Coins = ₹1 • Min. ₹10",
                     style = MaterialTheme.typography.bodySmall,
                     color = EmeraldSuccess
                 )
@@ -967,24 +979,32 @@ private fun WithdrawCashDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    methods.forEach { method ->
-                        val active = selectedMethod == method
+                    presetAmounts.forEach { presetInr ->
+                        val active = amountText == presetInr.toString()
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (active) NeonCyan.copy(alpha = 0.2f) else Color(0xFF0C182D),
-                            border = BorderStroke(1.dp, if (active) NeonCyan else Color(0x337FA4E6)),
+                            color = if (active) RoyalGold.copy(alpha = 0.22f) else Color(0xFF0C182D),
+                            border = BorderStroke(1.dp, if (active) RoyalGold else Color(0x337FA4E6)),
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable { selectedMethod = method }
+                                .clickable {
+                                    amountText = presetInr.toString()
+                                    errorText = null
+                                }
                         ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
+                            Column(
+                                modifier = Modifier.padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    text = if (method == "GIFT_CARD") "Card" else method,
+                                    text = "₹$presetInr",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (active) RoyalGold else Color.White
+                                )
+                                Text(
+                                    text = "${(RewardRules.inrToSteps(presetInr.toDouble()) / 1000)}k st",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) NeonCyan else Color.White
+                                    color = NeonCyan
                                 )
                             }
                         }
@@ -993,8 +1013,8 @@ private fun WithdrawCashDialog(
                 OutlinedTextField(
                     value = destination,
                     onValueChange = { destination = it; errorText = null },
-                    label = { Text("$selectedMethod Details") },
-                    placeholder = { Text(placeholder) },
+                    label = { Text("Enter Your UPI ID") },
+                    placeholder = { Text("yourname@upi or 9876543210@ybl") },
                     singleLine = true,
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth().testTag("payout_destination_input")
@@ -1002,12 +1022,17 @@ private fun WithdrawCashDialog(
                 OutlinedTextField(
                     value = amountText,
                     onValueChange = { amountText = it.filter { ch -> ch.isDigit() || ch == '.' }; errorText = null },
-                    label = { Text("Amount (INR • Min ₹100)") },
+                    label = { Text("Withdrawal Amount (INR • Min ₹10)") },
                     leadingIcon = { Icon(Icons.Filled.CurrencyRupee, contentDescription = null, tint = RoyalGold) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     colors = fieldColors,
                     modifier = Modifier.fillMaxWidth().testTag("payout_amount_input")
+                )
+                Text(
+                    text = "Your UPI ID is saved to the database so Admin can transfer your money and update your profile status to Withdrawal Successful.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White.copy(alpha = 0.72f)
                 )
                 if (errorText != null) {
                     Text(errorText ?: "", style = MaterialTheme.typography.bodySmall, color = DangerCrimson)
@@ -1018,21 +1043,23 @@ private fun WithdrawCashDialog(
             Button(
                 onClick = {
                     val amount = amountText.toDoubleOrNull() ?: 0.0
+                    val cleanUpi = destination.trim()
                     when {
-                        destination.trim().length < 3 -> errorText = "Please enter valid payout details."
-                        amount < RewardRules.MIN_PAYOUT_INR -> errorText = "Minimum withdrawal is 100,000 Coins (₹100.00)."
+                        cleanUpi.length < 3 -> errorText = "Please enter your valid UPI ID (e.g. yourname@upi)."
+                        amount < RewardRules.MIN_PAYOUT_INR -> errorText = "Minimum withdrawal is 1,000 Step Coins (₹10.00)."
                         amount > totalAvailableInr + 0.001 -> {
                             val totalCoins = availableCoins + RewardRules.inrToCoins(cashBalance)
-                            val needed = (RewardRules.MIN_WITHDRAWAL_COINS - totalCoins).coerceAtLeast(1L)
-                            errorText = "You need ${numFormat.format(needed)} more Step Coins to reach the ₹100.00 withdrawal minimum."
+                            val requiredCoins = RewardRules.inrToCoins(amount)
+                            val needed = (requiredCoins - totalCoins).coerceAtLeast(1L)
+                            errorText = "You need ${numFormat.format(needed)} more Step Coins to withdraw ₹${amount.toInt()}."
                         }
-                        else -> onSubmit(selectedMethod, destination.trim(), amount)
+                        else -> onSubmit("UPI", cleanUpi, amount)
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = RoyalGold, contentColor = MidnightNavy),
                 modifier = Modifier.testTag("submit_payout_request_btn")
             ) {
-                Text("Submit Request", fontWeight = FontWeight.Bold)
+                Text("Withdraw via UPI", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
@@ -1040,3 +1067,4 @@ private fun WithdrawCashDialog(
         }
     )
 }
+

@@ -7,11 +7,6 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -138,7 +133,7 @@ fun MapAndCaptureScreen(
     onStartCapture: () -> Unit,
     onPauseCapture: () -> Unit,
     onResumeCapture: () -> Unit,
-    onStopCapture: () -> Unit
+    onStopCapture: (GeoPointData?) -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -160,7 +155,7 @@ fun MapAndCaptureScreen(
     var attemptedProfileGeocode by remember { mutableStateOf(false) }
 
     val (deviceLocationState, refreshDeviceLocation) = rememberLiveDeviceLocation(
-        enabled = true,
+        enabled = tracking.mode != TrackingMode.ACTIVE,
         permissionGrantTrigger = permissionGrantCount
     )
 
@@ -542,6 +537,80 @@ fun MapAndCaptureScreen(
                 }
             }
 
+            // Interactive "Kingdoms & Territories on Map" quick-jump bar so users can view their own
+            // and every other user's captured territory, name, kingdom name, and covered area on the map
+            if (territories.isNotEmpty()) {
+                val sortedTerritories = remember(territories, currentUserId) {
+                    territories.sortedWith(
+                        compareByDescending<Territory> { it.ownerId == currentUserId }
+                            .thenByDescending { it.areaSqM }
+                    )
+                }
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("map_kingdom_territories_row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(sortedTerritories, key = { it.id }) { territory ->
+                        val isMine = territory.ownerId == currentUserId
+                        val ownerName = territory.ownerDisplayName.ifBlank {
+                            if (isMine) profile.fullName else territory.kingdomName.substringBefore("'s")
+                        }.ifBlank { "Walker" }
+                        val kingdomTitle = territory.kingdomName.ifBlank { "$ownerName's Keep" }
+                        val areaText = ProgressionRules.formatArea(territory.areaSqM)
+                        val chipColor = if (isMine) TerritoryPurple else TerritoryRed
+
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xDD081529),
+                            border = BorderStroke(1.2.dp, chipColor.copy(alpha = 0.85f)),
+                            modifier = Modifier
+                                .clickable {
+                                    val tLat = if (territory.centerLat != 0.0) {
+                                        territory.centerLat
+                                    } else {
+                                        territory.polygonPoints.map { it.lat }.average()
+                                    }
+                                    val tLng = if (territory.centerLng != 0.0) {
+                                        territory.centerLng
+                                    } else {
+                                        territory.polygonPoints.map { it.lng }.average()
+                                    }
+                                    sessionPinnedPlace = PlaceSearchResult(
+                                        shortLabel = "$ownerName • $kingdomTitle",
+                                        displayName = "Area Covered: $areaText",
+                                        lat = tLat,
+                                        lng = tLng
+                                    )
+                                    followLiveLocation = true
+                                    panOffset = Offset.Zero
+                                    zoomLevel = 16.5f
+                                }
+                                .testTag("map_territory_chip_${territory.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(chipColor)
+                                )
+                                Text(
+                                    text = "${if (isMine) "👑 You" else "⚔️ $ownerName"} • $kingdomTitle ($areaText)",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (tracking.vehicleSpeedAlert) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -668,19 +737,44 @@ fun MapAndCaptureScreen(
                 MapLegendDot(TerritoryGold, "Bonus")
             }
 
-            // Metrics Bar
+            // Metrics Bar — shows live session telemetry while walking, and preserved saved steps & covered area after stopping capture
+            val myClaimedTerritories = remember(territories, currentUserId) {
+                territories.filter { it.ownerId == currentUserId }
+            }
+            val savedTotalSteps = remember(profile.todaySteps, profile.totalSteps, myClaimedTerritories) {
+                maxOf(profile.todaySteps, profile.totalSteps, myClaimedTerritories.sumOf { it.stepsUsed })
+            }
+            val savedTotalDistance = remember(profile.todayDistanceMeters, savedTotalSteps, myClaimedTerritories) {
+                maxOf(profile.todayDistanceMeters, savedTotalSteps * 0.74, myClaimedTerritories.sumOf { it.distanceMeters })
+            }
+            val savedTotalArea = remember(profile.totalAreaSqM, myClaimedTerritories) {
+                maxOf(profile.totalAreaSqM, myClaimedTerritories.sumOf { it.areaSqM })
+            }
+
             GlassCard(
                 modifier = Modifier.fillMaxWidth(),
-                goldBorder = tracking.loopReadyToClose,
+                goldBorder = tracking.loopReadyToClose || (tracking.mode == TrackingMode.IDLE && savedTotalArea > 0.0),
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceAround
-                ) {
-                    HudMetric(Icons.Filled.DirectionsWalk, RoyalGold, "Steps", "%,d".format(tracking.steps))
-                    HudMetric(Icons.Filled.Route, NeonCyan, "Distance", ProgressionRules.formatDistance(tracking.distanceMeters))
-                    HudMetric(Icons.Filled.Timer, Color.White, "Time", ProgressionRules.formatDuration(tracking.durationSeconds))
+                if (tracking.mode != TrackingMode.IDLE) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceAround
+                    ) {
+                        HudMetric(Icons.Filled.DirectionsWalk, RoyalGold, "Steps", "%,d".format(tracking.steps))
+                        HudMetric(Icons.Filled.Route, NeonCyan, "Distance", ProgressionRules.formatDistance(tracking.distanceMeters))
+                        HudMetric(Icons.Filled.Flag, EmeraldSuccess, "Area", ProgressionRules.formatArea(tracking.estimatedPolygonAreaSqM))
+                        HudMetric(Icons.Filled.Timer, Color.White, "Time", ProgressionRules.formatDuration(tracking.durationSeconds))
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceAround
+                    ) {
+                        HudMetric(Icons.Filled.DirectionsWalk, RoyalGold, "Saved Steps", "%,d".format(savedTotalSteps))
+                        HudMetric(Icons.Filled.Route, NeonCyan, "Distance", ProgressionRules.formatDistance(savedTotalDistance))
+                        HudMetric(Icons.Filled.Flag, EmeraldSuccess, "Area Covered", ProgressionRules.formatArea(savedTotalArea))
+                    }
                 }
             }
 
@@ -729,20 +823,20 @@ fun MapAndCaptureScreen(
 
                     Spacer(Modifier.width(18.dp))
 
-                    // Stop / Capture circular red/emerald button
+                    // Stop / Save Capture button
                     Surface(
                         shape = CircleShape,
                         color = if (tracking.loopReadyToClose) EmeraldSuccess else DangerCrimson,
                         border = BorderStroke(2.dp, Color.White),
                         modifier = Modifier
                             .size(62.dp)
-                            .clickable { onStopCapture() }
+                            .clickable { onStopCapture(activeLivePoint ?: mapCenter) }
                             .testTag("map_stop_capture_btn")
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = if (tracking.loopReadyToClose) Icons.Filled.Flag else Icons.Filled.Stop,
-                                contentDescription = "Stop & Evaluate Capture",
+                                contentDescription = "Stop & Save Capture",
                                 tint = if (tracking.loopReadyToClose) MidnightNavy else Color.White,
                                 modifier = Modifier.size(30.dp)
                             )
@@ -1012,13 +1106,6 @@ fun TacticalKingdomMapCanvas(
     val tileRevisionState = MapTileCache.tileRevision.collectAsStateWithLifecycle()
     val loadedTileCount by MapTileCache.loadedTileCount.collectAsStateWithLifecycle()
     val failedTileCount by MapTileCache.failedTileCount.collectAsStateWithLifecycle()
-    val pulseTransition = rememberInfiniteTransition(label = "gps_beacon_pulse")
-    val pulseRadiusFactor by pulseTransition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.45f,
-        animationSpec = infiniteRepeatable(tween(1500), RepeatMode.Reverse),
-        label = "gps_pulse_scale"
-    )
     val tileStyle = if (satelliteMode) MapTileStyle.SATELLITE else MapTileStyle.STREET
     val bgTop = if (satelliteMode) Color(0xFF0C1819) else Color(0xFF101C2C)
     val bgBottom = if (satelliteMode) Color(0xFF07111A) else Color(0xFF0A1422)
@@ -1118,7 +1205,8 @@ fun TacticalKingdomMapCanvas(
                 points: List<GeoPointData>,
                 fill: Color,
                 stroke: Color,
-                label: String? = null,
+                titleLabel: String? = null,
+                subtitleLabel: String? = null,
                 dashed: Boolean = false
             ) {
                 if (points.size < 3) return
@@ -1145,65 +1233,105 @@ fun TacticalKingdomMapCanvas(
                 drawCircle(stroke, radius = 8.5f, center = Offset(cx, cy))
                 drawCircle(RoyalGold, radius = 3.8f, center = Offset(cx, cy))
 
-                if (!label.isNullOrBlank() && cx in -120f..(size.width + 120f) && cy in -60f..(size.height + 60f)) {
-                    val measured = textMeasurer.measure(
-                        text = label,
+                if (!titleLabel.isNullOrBlank() && cx in -160f..(size.width + 160f) && cy in -80f..(size.height + 80f)) {
+                    val measuredTitle = textMeasurer.measure(
+                        text = titleLabel,
                         style = TextStyle(
                             color = Color.White,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     )
+                    val measuredSub = if (!subtitleLabel.isNullOrBlank()) {
+                        textMeasurer.measure(
+                            text = subtitleLabel,
+                            style = TextStyle(
+                                color = RoyalGold,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                    } else null
+
                     val padH = 14f
-                    val padV = 6f
-                    val pillW = measured.size.width + padH * 2
-                    val pillH = measured.size.height + padV * 2
+                    val padV = 7f
+                    val contentW = maxOf(measuredTitle.size.width, measuredSub?.size?.width ?: 0)
+                    val contentH = measuredTitle.size.height + (if (measuredSub != null) measuredSub.size.height + 4 else 0)
+                    val pillW = contentW + padH * 2
+                    val pillH = contentH + padV * 2
                     val pillLeft = cx - pillW / 2f
                     val pillTop = cy - pillH - 16f
                     drawRoundRect(
-                        color = Color(0xD907111F),
+                        color = Color(0xE607111F),
                         topLeft = Offset(pillLeft, pillTop),
                         size = Size(pillW, pillH),
                         cornerRadius = CornerRadius(14f, 14f)
                     )
                     drawRoundRect(
-                        color = stroke.copy(alpha = 0.9f),
+                        color = stroke.copy(alpha = 0.92f),
                         topLeft = Offset(pillLeft, pillTop),
                         size = Size(pillW, pillH),
                         cornerRadius = CornerRadius(14f, 14f),
                         style = Stroke(width = 2.2f)
                     )
                     drawText(
-                        textLayoutResult = measured,
-                        topLeft = Offset(pillLeft + padH, pillTop + padV)
+                        textLayoutResult = measuredTitle,
+                        topLeft = Offset(pillLeft + (pillW - measuredTitle.size.width) / 2f, pillTop + padV)
+                    )
+                    if (measuredSub != null) {
+                        drawText(
+                            textLayoutResult = measuredSub,
+                            topLeft = Offset(
+                                pillLeft + (pillW - measuredSub.size.width) / 2f,
+                                pillTop + padV + measuredTitle.size.height + 4f
+                            )
+                        )
+                    }
+                }
+            }
+
+            // 2. Draw Real Captured Territories from Cloud Firestore (both Yours and Other Users' Kingdoms)
+            territories.forEach { t ->
+                val isMine = t.ownerId == currentUserId
+                val col = if (isMine) TerritoryPurple else TerritoryRed
+                val ownerName = t.ownerDisplayName.ifBlank {
+                    t.kingdomName.substringBefore("'s")
+                }.ifBlank { "Walker" }
+                val kingdomTitle = t.kingdomName.ifBlank { "$ownerName's Keep" }
+                val areaFormatted = ProgressionRules.formatArea(t.areaSqM)
+
+                drawZonePolygon(
+                    points = t.polygonPoints,
+                    fill = col.copy(alpha = 0.36f),
+                    stroke = col,
+                    titleLabel = "${if (isMine) "👑" else "⚔️"} $ownerName • $kingdomTitle",
+                    subtitleLabel = "Area: $areaFormatted • Lv.${t.ownerLevel}"
+                )
+            }
+
+            // 3. Draw Live Active Walking Route + Preview Covered Territory Polygon Fill
+            val route = tracking.routePoints
+            val liveAnchor = deviceLocation ?: tracking.currentLocation ?: center
+            if (tracking.mode != TrackingMode.IDLE && (route.isNotEmpty() || tracking.steps > 0L || tracking.distanceMeters > 0.0)) {
+                val (previewPolyPoints, previewArea) = TerritoryCaptureEngine.buildCapturedPolygonAndArea(
+                    points = route,
+                    steps = tracking.steps,
+                    distanceMeters = tracking.distanceMeters,
+                    fallbackCenter = liveAnchor
+                )
+                if (previewPolyPoints.size >= 3) {
+                    drawZonePolygon(
+                        points = previewPolyPoints,
+                        fill = TerritoryGreen.copy(alpha = 0.28f),
+                        stroke = EmeraldSuccess,
+                        titleLabel = "Capturing • ${ProgressionRules.formatArea(maxOf(tracking.estimatedPolygonAreaSqM, previewArea))}",
+                        subtitleLabel = "${tracking.steps} steps • ${ProgressionRules.formatDistance(tracking.distanceMeters)}",
+                        dashed = true
                     )
                 }
             }
 
-            // 2. Draw Real Captured Territories from Cloud Firestore
-            territories.forEach { t ->
-                val col = if (t.ownerId == currentUserId) TerritoryPurple else TerritoryRed
-                drawZonePolygon(
-                    points = t.polygonPoints,
-                    fill = col.copy(alpha = 0.34f),
-                    stroke = col,
-                    label = "${t.kingdomName} • Lv.${t.ownerLevel}"
-                )
-            }
-
-            // 4. Draw Live Active Walking Route + Preview Polygon Fill
-            val route = tracking.routePoints
             if (route.size >= 2) {
-                if (route.size >= 3) {
-                    val previewPoly = Path()
-                    route.forEachIndexed { idx, p ->
-                        val pt = project(p)
-                        if (idx == 0) previewPoly.moveTo(pt.x, pt.y) else previewPoly.lineTo(pt.x, pt.y)
-                    }
-                    previewPoly.close()
-                    drawPath(previewPoly, color = TerritoryGreen.copy(alpha = 0.32f))
-                }
-
                 val routePath = Path()
                 route.forEachIndexed { idx, p ->
                     val pt = project(p)
@@ -1233,15 +1361,15 @@ fun TacticalKingdomMapCanvas(
                 deviceAccuracyMeters > 0f -> (deviceAccuracyMeters * 1.4f).coerceIn(32f, 92f)
                 else -> 40f
             }
-            // Translucent GPS accuracy ring
+            // Static translucent GPS accuracy ring (avoids 60-120 FPS full map redraws when idle)
             drawCircle(
                 color = Color(0x2200A8FF),
-                radius = accuracyHaloRadius * pulseRadiusFactor,
+                radius = accuracyHaloRadius,
                 center = playerPt
             )
             drawCircle(
                 color = NeonCyan.copy(alpha = 0.55f),
-                radius = accuracyHaloRadius * pulseRadiusFactor,
+                radius = accuracyHaloRadius,
                 center = playerPt,
                 style = Stroke(width = 2.2f)
             )

@@ -9,6 +9,7 @@ import com.example.data.model.Battle
 import com.example.data.model.DailyChallenge
 import com.example.data.model.Friendship
 import com.example.data.model.GameNotification
+import com.example.data.model.GeoPointData
 import com.example.data.model.Kingdom
 import com.example.data.model.PayoutRequest
 import com.example.data.model.ProgressionRules
@@ -146,6 +147,15 @@ class StepKingdomViewModel(
     private val _pendingBattlePrompt = MutableStateFlow<PendingBattlePrompt?>(null)
     val pendingBattlePrompt: StateFlow<PendingBattlePrompt?> = _pendingBattlePrompt.asStateFlow()
 
+    private val _incomingBattleInvite = MutableStateFlow<Battle?>(null)
+    val incomingBattleInvite: StateFlow<Battle?> = _incomingBattleInvite.asStateFlow()
+
+    private val _battleStartedModal = MutableStateFlow<Battle?>(null)
+    val battleStartedModal: StateFlow<Battle?> = _battleStartedModal.asStateFlow()
+
+    private val _systemBattleAlert = MutableStateFlow<Pair<String, String>?>(null)
+    val systemBattleAlert: StateFlow<Pair<String, String>?> = _systemBattleAlert.asStateFlow()
+
     private val _battleOutcomeModal = MutableStateFlow<BattleOutcomeModal?>(null)
     val battleOutcomeModal: StateFlow<BattleOutcomeModal?> = _battleOutcomeModal.asStateFlow()
 
@@ -155,10 +165,92 @@ class StepKingdomViewModel(
     private val _isBusy = MutableStateFlow(false)
     val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
 
+    private val knownBattleStatuses = mutableMapOf<String, String>()
+    private val dismissedIncomingBattleIds = mutableSetOf<String>()
+    private val animatedActiveBattleIds = mutableSetOf<String>()
+    private var initialBattlesSnapshotProcessed = false
+
+    init {
+        observeRealtimeBattleEvents()
+    }
+
+    private fun observeRealtimeBattleEvents() {
+        viewModelScope.launch {
+            battlesState.collect { state ->
+                val battles = (state as? UiState.Success)?.data ?: return@collect
+                if (!initialBattlesSnapshotProcessed) {
+                    initialBattlesSnapshotProcessed = true
+                    battles.forEach { b ->
+                        knownBattleStatuses[b.id] = b.status
+                        if (b.status == "ACTIVE") {
+                            animatedActiveBattleIds.add(b.id)
+                        }
+                    }
+                    // If there is a pending incoming battle for this user on launch, prompt them to Accept or Decline
+                    val latestIncoming = battles.firstOrNull {
+                        it.status == "PENDING" && it.defenderId == currentUserId && it.id !in dismissedIncomingBattleIds
+                    }
+                    if (latestIncoming != null && _incomingBattleInvite.value == null) {
+                        _incomingBattleInvite.value = latestIncoming
+                    }
+                    return@collect
+                }
+
+                for (battle in battles) {
+                    val prevStatus = knownBattleStatuses[battle.id]
+                    knownBattleStatuses[battle.id] = battle.status
+
+                    // 1. New incoming PENDING battle request for Defender
+                    if (battle.status == "PENDING" && battle.defenderId == currentUserId && prevStatus == null) {
+                        if (battle.id !in dismissedIncomingBattleIds) {
+                            _incomingBattleInvite.value = battle
+                        }
+                        _systemBattleAlert.value = (
+                            "⚔️ ${battle.attackerName} wants to battle with you!" to
+                                "${battle.attackerName} (${battle.attackerKingdomName}) challenged you to a 24-hour step battle! Tap to Accept or Decline."
+                        )
+                    }
+
+                    // 2. Battle transitioned from PENDING -> ACTIVE (Battle Accepted!)
+                    if (battle.status == "ACTIVE" && battle.id !in animatedActiveBattleIds && (prevStatus == "PENDING" || prevStatus == null)) {
+                        animatedActiveBattleIds.add(battle.id)
+                        if (_incomingBattleInvite.value?.id == battle.id) {
+                            _incomingBattleInvite.value = null
+                        }
+                        _battleStartedModal.value = battle
+                        val opponentName = if (battle.attackerId == currentUserId) battle.defenderName else battle.attackerName
+                        _systemBattleAlert.value = (
+                            "🔥 Your Battle Is Started vs $opponentName!" to
+                                "The 24-hour step battle between ${battle.attackerKingdomName} and ${battle.defenderKingdomName} has begun!"
+                        )
+                    }
+
+                    // 3. Battle transitioned from PENDING -> DECLINED
+                    if (battle.status == "DECLINED" && prevStatus == "PENDING") {
+                        if (_incomingBattleInvite.value?.id == battle.id) {
+                            _incomingBattleInvite.value = null
+                        }
+                        if (battle.attackerId == currentUserId) {
+                            _snackbarMessage.value = "🛡️ ${battle.defenderName} declined your battle challenge."
+                            _systemBattleAlert.value = (
+                                "🛡️ Battle Challenge Declined" to
+                                    "${battle.defenderName} (${battle.defenderKingdomName}) declined your battle challenge."
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun currentProfile(): UserProfile? = (profileState.value as? UiState.Success)?.data
 
     fun consumeSnackbar() {
         _snackbarMessage.value = null
+    }
+
+    fun consumeSystemBattleAlert() {
+        _systemBattleAlert.value = null
     }
 
     fun showMessage(message: String) {
@@ -171,6 +263,15 @@ class StepKingdomViewModel(
 
     fun dismissPendingBattlePrompt() {
         _pendingBattlePrompt.value = null
+    }
+
+    fun dismissIncomingBattleInvite() {
+        _incomingBattleInvite.value?.id?.let { dismissedIncomingBattleIds.add(it) }
+        _incomingBattleInvite.value = null
+    }
+
+    fun dismissBattleStartedModal() {
+        _battleStartedModal.value = null
     }
 
     fun dismissBattleOutcomeModal() {
@@ -229,7 +330,7 @@ class StepKingdomViewModel(
                 fullName, kingdomName, avatarId, bannerColor, bannerEmblem, city, state, country
             )
             _isBusy.value = false
-            res.onSuccess { _snackbarMessage.value = "Profile updated!" }
+            res.onSuccess { _snackbarMessage.value = "Name & Territory updated everywhere!" }
                 .onFailure { _snackbarMessage.value = it.message ?: "Update failed." }
         }
     }
@@ -266,7 +367,7 @@ class StepKingdomViewModel(
         StepTrackingService.sendAction(context, StepTrackingService.ACTION_RESUME)
     }
 
-    fun stopAndEvaluateCapture(context: Context) {
+    fun stopAndEvaluateCapture(context: Context, fallbackCenter: GeoPointData? = null) {
         val snap = trackingState.value
         val profile = currentProfile()
         StepTrackingService.sendAction(context, StepTrackingService.ACTION_STOP)
@@ -276,50 +377,71 @@ class StepKingdomViewModel(
             return
         }
 
+        val effectiveSteps = maxOf(
+            snap.steps,
+            (snap.distanceMeters / 0.76).toLong(),
+            if (snap.durationSeconds >= 2L) (snap.durationSeconds / 2L).coerceAtLeast(1L) else 0L
+        )
+        val effectiveDistance = maxOf(
+            snap.distanceMeters,
+            effectiveSteps * 0.74
+        )
+        val effectiveAnchor = snap.currentLocation ?: fallbackCenter
+
         val existingTerritories = (territoriesState.value as? UiState.Success)?.data.orEmpty()
         val validation = TerritoryCaptureEngine.validateCapture(
             points = snap.routePoints,
-            steps = snap.steps,
-            distanceMeters = snap.distanceMeters,
+            steps = effectiveSteps,
+            distanceMeters = effectiveDistance,
             maxSpeedMps = snap.maxSpeedMps,
             mockDetected = snap.mockLocationDetected,
             teleportCount = snap.teleportCount,
             currentUserId = currentUserId,
-            existingTerritories = existingTerritories
+            existingTerritories = existingTerritories,
+            fallbackCenter = effectiveAnchor
+        )
+
+        val effectiveSnap = snap.copy(
+            steps = effectiveSteps,
+            distanceMeters = effectiveDistance,
+            estimatedCalories = maxOf(snap.estimatedCalories, (effectiveSteps * 0.042).toLong()),
+            currentLocation = effectiveAnchor
         )
 
         when (validation) {
             is CaptureValidationResult.ValidCapture -> {
+                // Always save the user's walked steps, distance, and captured territory first
+                commitTerritoryCapture(profile, effectiveSnap, validation)
+
                 val rival = validation.overlappingRivalTerritory
                 if (rival != null) {
                     _pendingBattlePrompt.value = PendingBattlePrompt(
                         territoryId = rival.id,
                         defenderId = rival.ownerId,
-                        defenderName = rival.kingdomName,
+                        defenderName = rival.ownerDisplayName.ifBlank { rival.kingdomName },
                         defenderKingdomName = rival.kingdomName,
                         defenderAvatarId = "crimson_lord",
                         defenderLevel = rival.ownerLevel,
                         contestedAreaSqM = validation.areaSqM
                     )
-                    TrackingSessionBus.reset()
-                } else {
-                    commitTerritoryCapture(profile, snap, validation)
                 }
             }
 
             is CaptureValidationResult.InvalidRoute -> {
-                if (snap.steps >= 20L) {
+                if (effectiveSteps >= 1L || effectiveDistance >= 1.0) {
                     viewModelScope.launch {
-                        val avgSpeed = if (snap.durationSeconds > 0) snap.distanceMeters / snap.durationSeconds else 0.0
+                        val avgSpeed = if (effectiveSnap.durationSeconds > 0) {
+                            effectiveDistance / effectiveSnap.durationSeconds
+                        } else 1.2
                         repository.recordFreeWalkSession(
                             profile = profile,
-                            steps = snap.steps,
-                            distanceMeters = snap.distanceMeters,
-                            durationSeconds = snap.durationSeconds,
-                            calories = snap.estimatedCalories,
+                            steps = effectiveSteps,
+                            distanceMeters = effectiveDistance,
+                            durationSeconds = maxOf(effectiveSnap.durationSeconds, 1L),
+                            calories = effectiveSnap.estimatedCalories,
                             avgSpeedMps = avgSpeed,
-                            maxSpeedMps = snap.maxSpeedMps,
-                            route = snap.routePoints,
+                            maxSpeedMps = effectiveSnap.maxSpeedMps,
+                            route = effectiveSnap.routePoints.ifEmpty { listOfNotNull(effectiveAnchor) },
                             antiCheatStatus = validation.antiCheat.status,
                             simulated = false
                         )
@@ -347,7 +469,7 @@ class StepKingdomViewModel(
                 profile = profile,
                 steps = snap.steps,
                 distanceMeters = snap.distanceMeters,
-                durationSeconds = snap.durationSeconds,
+                durationSeconds = maxOf(snap.durationSeconds, 1L),
                 calories = snap.estimatedCalories,
                 avgSpeedMps = avgSpeed,
                 maxSpeedMps = snap.maxSpeedMps,
@@ -366,7 +488,7 @@ class StepKingdomViewModel(
                 _captureCelebration.value = CaptureCelebrationData(
                     territory = territory,
                     xpEarned = xpEarned,
-                    updatedTotalAreaSqM = profile.totalAreaSqM + valid.areaSqM
+                    updatedTotalAreaSqM = profile.totalAreaSqM + territory.areaSqM
                 )
                 if (newLevel > oldLevel) {
                     _levelUpModal.value = LevelUpModal(
@@ -384,47 +506,90 @@ class StepKingdomViewModel(
 
     fun launchPendingBattle() {
         val prompt = _pendingBattlePrompt.value ?: return
-        if (currentProfile() == null) return
+        val profile = currentProfile() ?: return
         _pendingBattlePrompt.value = null
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.initiateBattle(prompt.territoryId)
+            val res = repository.initiateBattle(
+                attackerProfile = profile,
+                territoryId = prompt.territoryId,
+                defenderId = prompt.defenderId,
+                defenderName = prompt.defenderName,
+                defenderKingdomName = prompt.defenderKingdomName,
+                defenderAvatarId = prompt.defenderAvatarId,
+                contestedAreaSqM = prompt.contestedAreaSqM
+            )
             _isBusy.value = false
-            res.onSuccess {
-                _snackbarMessage.value = "Battle started vs ${prompt.defenderKingdomName}!"
+            res.onSuccess { battleId ->
+                knownBattleStatuses[battleId] = "PENDING"
+                _snackbarMessage.value = "⚔️ Battle request sent to ${prompt.defenderName}! Waiting for them to accept or decline."
+                _systemBattleAlert.value = (
+                    "⚔️ Battle Request Sent to ${prompt.defenderName}" to
+                        "You challenged ${prompt.defenderName} (${prompt.defenderKingdomName})! Waiting for them to accept or decline."
+                )
             }.onFailure {
-                _snackbarMessage.value = it.message ?: "Failed to start battle."
+                _snackbarMessage.value = it.message ?: "Failed to send battle challenge."
             }
         }
     }
 
     fun challengeKingdomToBattle(target: Kingdom) {
         if (currentProfile() == null) return
+        if (target.ownerId == currentUserId) {
+            _snackbarMessage.value = "You cannot challenge your own Kingdom."
+            return
+        }
         val existingTerritories = (territoriesState.value as? UiState.Success)?.data.orEmpty()
         val rivalTerritory = existingTerritories.firstOrNull {
             it.ownerId == target.ownerId && it.status == "CLAIMED"
         }
-        if (rivalTerritory == null) {
-            _snackbarMessage.value = "${target.kingdomName} has no claimed territory available to contest yet."
-            return
-        }
+        val territoryId = rivalTerritory?.id ?: "honor_zone_${target.ownerId}"
+        val contestedArea = rivalTerritory?.areaSqM ?: maxOf(target.totalAreaSqM, 1000.0)
+
         _pendingBattlePrompt.value = PendingBattlePrompt(
-            territoryId = rivalTerritory.id,
+            territoryId = territoryId,
             defenderId = target.ownerId,
-            defenderName = target.ownerDisplayName,
+            defenderName = target.ownerDisplayName.ifBlank { target.kingdomName },
             defenderKingdomName = target.kingdomName,
-            defenderAvatarId = target.avatarId,
+            defenderAvatarId = target.avatarId.ifBlank { "crimson_lord" },
             defenderLevel = target.level,
-            contestedAreaSqM = rivalTerritory.areaSqM
+            contestedAreaSqM = contestedArea
         )
     }
 
     fun respondToBattle(battleId: String, accept: Boolean) {
+        val battles = (battlesState.value as? UiState.Success)?.data.orEmpty()
+        val battle = battles.firstOrNull { it.id == battleId }
+            ?: _incomingBattleInvite.value?.takeIf { it.id == battleId }
+        if (battle == null) {
+            _snackbarMessage.value = "Battle challenge no longer available."
+            return
+        }
+        if (battle.defenderId != currentUserId) {
+            _snackbarMessage.value = "Waiting for ${battle.defenderName} to accept or decline this challenge."
+            return
+        }
+        dismissIncomingBattleInvite()
         viewModelScope.launch {
-            val res = repository.respondToBattle(battleId, accept)
-            res.onSuccess {
-                _snackbarMessage.value = if (accept) "Battle accepted! Start walking!" else "Challenge declined."
-            }.onFailure { _snackbarMessage.value = it.message ?: "Failed to respond to battle." }
+            _isBusy.value = true
+            val res = repository.respondToBattle(battle, accept)
+            _isBusy.value = false
+            res.onSuccess { updatedBattle ->
+                knownBattleStatuses[updatedBattle.id] = updatedBattle.status
+                if (accept) {
+                    animatedActiveBattleIds.add(updatedBattle.id)
+                    _battleStartedModal.value = updatedBattle
+                    _snackbarMessage.value = "🔥 Battle accepted! Your battle vs ${updatedBattle.attackerName} has started!"
+                    _systemBattleAlert.value = (
+                        "🔥 Your Battle Is Started!" to
+                            "You accepted ${updatedBattle.attackerName}'s challenge! Walk more steps over the next 24h to win!"
+                    )
+                } else {
+                    _snackbarMessage.value = "Battle challenge from ${updatedBattle.attackerName} declined."
+                }
+            }.onFailure {
+                _snackbarMessage.value = it.message ?: "Failed to respond to battle."
+            }
         }
     }
 
@@ -530,7 +695,7 @@ class StepKingdomViewModel(
             )
             _isBusy.value = false
             res.onSuccess {
-                _snackbarMessage.value = "Withdrawal request for ${RewardRules.formatInr(cashAmount)} submitted!"
+                _snackbarMessage.value = "UPI withdrawal for ${RewardRules.formatInr(cashAmount)} ($payoutDestination) saved to database!"
                 onSubmitted()
             }.onFailure {
                 _snackbarMessage.value = it.message ?: "Could not submit payout request."

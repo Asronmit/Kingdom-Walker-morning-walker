@@ -74,19 +74,31 @@ fun BattleScreen(
     onConcludeBattle: (Battle) -> Unit,
     onGoToMapToWalk: () -> Unit
 ) {
-    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(1000L)
-            nowMillis = System.currentTimeMillis()
-        }
+    val activeBattles = remember(battles) { battles.filter { it.status == "ACTIVE" } }
+    val incomingPendingBattles = remember(battles, currentUserId) {
+        battles.filter { it.status == "PENDING" && it.defenderId == currentUserId }
     }
-
-    val activeBattles = battles.filter { it.status == "ACTIVE" }
-    val pendingBattles = battles.filter { it.status == "PENDING" }
-    val pastBattles = battles.filter { it.status == "COMPLETED" || it.status == "DECLINED" }
+    val outgoingPendingBattles = remember(battles, currentUserId) {
+        battles.filter { it.status == "PENDING" && it.attackerId == currentUserId }
+    }
+    val pastBattles = remember(battles) {
+        battles.filter { it.status == "COMPLETED" || it.status == "DECLINED" }
+    }
     val rivalsToChallenge = remember(rivalKingdoms, currentUserId) {
         rivalKingdoms.filter { it.ownerId != currentUserId }
+    }
+
+    var nowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(activeBattles.isNotEmpty()) {
+        if (!activeBattles.isNotEmpty()) return@LaunchedEffect
+        nowMillis = System.currentTimeMillis()
+        while (true) {
+            // Tick every 5s when hours remain, or 1s in the final 2 minutes to save CPU/battery
+            val minRemainingMs = activeBattles.minOfOrNull { it.endsAtMillis - nowMillis } ?: Long.MAX_VALUE
+            val intervalMs = if (minRemainingMs in 1L..120_000L) 1_000L else 5_000L
+            delay(intervalMs)
+            nowMillis = System.currentTimeMillis()
+        }
     }
 
     LazyColumn(
@@ -146,7 +158,7 @@ fun BattleScreen(
                         Text("No Active Battles", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Overlap a rival territory while walking or challenge a player below to launch a 24-hour step showdown.",
+                            "Challenge any rival Kingdom below! Both players get notified, and once accepted your 24-hour battle begins.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
@@ -156,26 +168,35 @@ fun BattleScreen(
             }
         }
 
-        if (pendingBattles.isNotEmpty()) {
+        if (incomingPendingBattles.isNotEmpty()) {
             item {
-                Text("Incoming Challenges", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
+                Text("⚔️ Incoming Battle Challenges", style = MaterialTheme.typography.titleMedium, color = RoyalGold)
             }
-            items(pendingBattles, key = { it.id }) { battle ->
+            items(incomingPendingBattles, key = { it.id }) { battle ->
                 GlassCard(modifier = Modifier.fillMaxWidth(), goldBorder = true) {
-                    Text(
-                        text = "${battle.attackerKingdomName} challenges ${battle.defenderKingdomName}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Contested: ${ProgressionRules.formatArea(battle.contestedAreaSqM)} • 24h Showdown",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = RoyalGold
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AvatarBadge(battle.attackerAvatarId, battle.attackerName, size = 44.dp, borderColor = TerritoryRed)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${battle.attackerName} wants to battle with you!",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.White
+                            )
+                            Text(
+                                text = "${battle.attackerKingdomName} • Contested: ${ProgressionRules.formatArea(battle.contestedAreaSqM)} • 24h Showdown",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = RoyalGold
+                            )
+                        }
+                    }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         RoyalGoldButton(
-                            text = "Accept",
+                            text = "Accept Battle",
                             onClick = { onRespondToBattle(battle.id, true) },
                             modifier = Modifier.weight(1f),
                             testTag = "accept_pending_battle_${battle.id}"
@@ -183,9 +204,54 @@ fun BattleScreen(
                         OutlinedButton(
                             onClick = { onRespondToBattle(battle.id, false) },
                             modifier = Modifier.weight(1f).height(52.dp),
-                            shape = RoundedCornerShape(28.dp)
+                            shape = RoundedCornerShape(28.dp),
+                            border = BorderStroke(1.dp, DangerCrimson)
                         ) {
-                            Text("Decline", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("Decline", color = DangerCrimson, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (outgoingPendingBattles.isNotEmpty()) {
+            item {
+                Text("⏳ Sent Battle Requests", style = MaterialTheme.typography.titleMedium, color = NeonCyan)
+            }
+            items(outgoingPendingBattles, key = { it.id }) { battle ->
+                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            AvatarBadge(battle.defenderAvatarId, battle.defenderName, size = 42.dp, borderColor = NeonCyan)
+                            Spacer(Modifier.width(10.dp))
+                            Column {
+                                Text(
+                                    text = "Challenged ${battle.defenderName} (${battle.defenderKingdomName})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = "Waiting for ${battle.defenderName} to Accept or Decline • ${ProgressionRules.formatArea(battle.contestedAreaSqM)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = NeonCyan
+                                )
+                            }
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = RoyalGold.copy(alpha = 0.16f),
+                            border = BorderStroke(1.dp, RoyalGold.copy(alpha = 0.5f))
+                        ) {
+                            Text(
+                                text = "PENDING",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = RoyalGold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
                         }
                     }
                 }

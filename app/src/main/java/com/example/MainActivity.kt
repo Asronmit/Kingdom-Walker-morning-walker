@@ -57,10 +57,13 @@ import com.example.monetization.AdMobBannerSlot
 import com.example.monetization.InterstitialAdController
 import com.example.monetization.RewardedAdController
 import com.example.monetization.SubscriptionBillingManager
+import com.example.tracking.BattleNotificationHelper
 import com.example.ui.components.AppTab
 import com.example.ui.components.BattleChallengeDialog
 import com.example.ui.components.BattleOutcomeDialog
+import com.example.ui.components.BattleStartedAnimationDialog
 import com.example.ui.components.GoldenCrownEmblem
+import com.example.ui.components.IncomingBattleInviteDialog
 import com.example.ui.components.LevelUpDialog
 import com.example.ui.components.StepKingdomBottomBar
 import com.example.ui.components.TerritoryCapturedDialog
@@ -225,7 +228,7 @@ private fun FirebaseAuthenticatedGate(
         key(user.uid) {
             AuthenticatedStepKingdomApp(
                 currentUserId = user.uid,
-                defaultDisplayName = user.displayName ?: "Walker",
+                defaultDisplayName = user.displayName.orEmpty(),
                 defaultEmail = user.email,
                 defaultPhoneNumber = user.phoneNumber,
                 onDarkModeChanged = onDarkModeChanged
@@ -274,6 +277,9 @@ private fun AuthenticatedStepKingdomApp(
     val snackbarMessage by viewModel.snackbarMessage.collectAsStateWithLifecycle()
     val captureCelebration by viewModel.captureCelebration.collectAsStateWithLifecycle()
     val pendingBattlePrompt by viewModel.pendingBattlePrompt.collectAsStateWithLifecycle()
+    val incomingBattleInvite by viewModel.incomingBattleInvite.collectAsStateWithLifecycle()
+    val battleStartedModal by viewModel.battleStartedModal.collectAsStateWithLifecycle()
+    val systemBattleAlert by viewModel.systemBattleAlert.collectAsStateWithLifecycle()
     val battleOutcomeModal by viewModel.battleOutcomeModal.collectAsStateWithLifecycle()
     val levelUpModal by viewModel.levelUpModal.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
@@ -310,6 +316,19 @@ private fun AuthenticatedStepKingdomApp(
         if (msg != null && hasActiveProfile) {
             snackbarHostState.showSnackbar(msg)
             viewModel.consumeSnackbar()
+        }
+    }
+    LaunchedEffect(systemBattleAlert) {
+        val alert = systemBattleAlert
+        if (alert != null) {
+            val (title, body) = alert
+            BattleNotificationHelper.postBattleNotification(
+                context = context,
+                notificationId = (System.currentTimeMillis() % 100_000).toInt(),
+                title = title,
+                message = body
+            )
+            viewModel.consumeSystemBattleAlert()
         }
     }
 
@@ -370,15 +389,18 @@ private fun AuthenticatedStepKingdomApp(
             val profile = pState.data
             var autoProvisionAttempted by remember(currentUserId) { mutableStateOf(false) }
             if (profile == null) {
-                LaunchedEffect(currentUserId) {
-                    if (!autoProvisionAttempted) {
+                val pendingName = remember(currentUserId) { com.example.data.remote.PendingRegistrationData.fullName }
+                val pendingKingdom = remember(currentUserId) { com.example.data.remote.PendingRegistrationData.kingdomName }
+                LaunchedEffect(currentUserId, pendingName, pendingKingdom) {
+                    if (!autoProvisionAttempted && !pendingName.isNullOrBlank()) {
                         autoProvisionAttempted = true
-                        val safeName = defaultDisplayName.ifBlank {
-                            defaultEmail?.substringBefore("@")?.replaceFirstChar { it.uppercase() } ?: "Royal Walker"
-                        }
+                        val resolvedName = pendingName.trim()
+                        val resolvedKingdom = pendingKingdom?.trim().orEmpty()
+                            .ifBlank { "${resolvedName.substringBefore(" ")}'s Kingdom" }
+                        com.example.data.remote.PendingRegistrationData.clear()
                         viewModel.createProfileAndKingdom(
-                            fullName = safeName,
-                            kingdomName = "${safeName.substringBefore(" ")}'s Keep",
+                            fullName = resolvedName,
+                            kingdomName = resolvedKingdom,
                             email = defaultEmail,
                             phoneNumber = defaultPhoneNumber,
                             avatarId = "royal_knight",
@@ -390,7 +412,7 @@ private fun AuthenticatedStepKingdomApp(
                         )
                     }
                 }
-                if (isBusy) {
+                if (isBusy || (!pendingName.isNullOrBlank() && !autoProvisionAttempted)) {
                     Box(
                         modifier = Modifier.fillMaxSize().background(MidnightNavy),
                         contentAlignment = Alignment.Center
@@ -412,6 +434,7 @@ private fun AuthenticatedStepKingdomApp(
                         errorMessage = snackbarMessage,
                         onSignOut = { performSignOut(credentialManager, scope, context) },
                         onCreateKingdom = { fullName, kingdomName, phone, avatarId, bannerColor, bannerEmblem, city, state, country ->
+                            com.example.data.remote.PendingRegistrationData.clear()
                             viewModel.createProfileAndKingdom(
                                 fullName = fullName,
                                 kingdomName = kingdomName,
@@ -432,6 +455,9 @@ private fun AuthenticatedStepKingdomApp(
                     onDarkModeChanged(profile.darkModeEnabled)
                 }
                 LaunchedEffect(profile.subscriptionActive, selectedTab, activity) {
+                    if (selectedTab == AppTab.MAP || selectedTab == AppTab.ARENA) {
+                        rewardedAdController.cancelPendingShow()
+                    }
                     rewardedAdController.preloadIfNeeded(
                         isSubscribed = profile.subscriptionActive,
                         activity = activity
@@ -461,14 +487,35 @@ private fun AuthenticatedStepKingdomApp(
                     if (idx >= 0) idx + 1 else 1
                 }
 
+                val triggerWatchRewardedAd: () -> Unit = {
+                    val todayEpoch = System.currentTimeMillis() / 86_400_000L
+                    val remaining = RewardRules.MAX_DAILY_REWARDED_ADS -
+                        RewardRules.effectiveAdsWatchedToday(profile, todayEpoch)
+                    rewardedAdController.showRewardedAd(
+                        activity = activity,
+                        isSubscribed = profile.subscriptionActive,
+                        remainingAdsToday = remaining,
+                        onEarnedReward = { viewModel.recordRewardedAdEarned() },
+                        onStatusMessage = { msg -> viewModel.showMessage(msg) }
+                    )
+                }
+
+                val triggerButtonActionAd: (String) -> Unit = { actionTag ->
+                    interstitialAdController.showIfAvailable(
+                        activity = activity,
+                        isSubscribed = profile.subscriptionActive,
+                        transitionName = actionTag
+                    )
+                }
+
                 Scaffold(
                     containerColor = MaterialTheme.colorScheme.background,
                     snackbarHost = { SnackbarHost(snackbarHostState) },
                     bottomBar = {
                         if (!showMyKingdomScreen) {
                             Column {
-                                // Real AdMob Banner Ad ONLY for Free Users (hidden on Map tab and NEVER shown for Pro)
-                                if (!profile.subscriptionActive && selectedTab != AppTab.MAP) {
+                                // Real AdMob Banner Ad ONLY for Free Users (hidden on Map & Battle Arena tabs and NEVER shown for Pro)
+                                if (!profile.subscriptionActive && selectedTab != AppTab.MAP && selectedTab != AppTab.ARENA) {
                                     AdMobBannerSlot(isSubscribed = false)
                                 }
                                 StepKingdomBottomBar(
@@ -511,14 +558,19 @@ private fun AuthenticatedStepKingdomApp(
                                     profile = profile,
                                     globalRank = globalRank,
                                     activeBattles = battles.filter { it.status == "ACTIVE" },
+                                    incomingPendingBattles = battles.filter {
+                                        it.status == "PENDING" && it.defenderId == currentUserId
+                                    },
                                     notifications = notifications,
                                     onStartCaptureClick = { selectedTab = AppTab.MAP },
                                     onOpenRewards = { selectedTab = AppTab.REWARDS },
+                                    onWatchRewardedAd = triggerWatchRewardedAd,
                                     onOpenMyKingdom = { showMyKingdomScreen = true },
                                     onOpenArena = {
                                         arenaInitialSubTab = 1
                                         selectedTab = AppTab.ARENA
                                     },
+                                    onRespondToBattle = { id, accept -> viewModel.respondToBattle(id, accept) },
                                     onMarkNotificationRead = { viewModel.markNotificationRead(it) }
                                 )
 
@@ -530,7 +582,7 @@ private fun AuthenticatedStepKingdomApp(
                                     onStartCapture = { viewModel.startCaptureSession(context) },
                                     onPauseCapture = { viewModel.pauseCaptureSession(context) },
                                     onResumeCapture = { viewModel.resumeCaptureSession(context) },
-                                    onStopCapture = { viewModel.stopAndEvaluateCapture(context) }
+                                    onStopCapture = { anchor -> viewModel.stopAndEvaluateCapture(context, anchor) }
                                 )
 
                                 AppTab.REWARDS -> RewardsScreen(
@@ -541,25 +593,30 @@ private fun AuthenticatedStepKingdomApp(
                                     rewardsConfig = rewardsConfig,
                                     rewardedAdState = rewardedAdState,
                                     isBusy = isBusy,
-                                    onClaimDailyCheckIn = { viewModel.claimDailyReward() },
-                                    onClaimStepMilestone = { viewModel.claimStepMilestone(it) },
-                                    onClaimChallenge = { viewModel.claimChallenge(it) },
-                                    onWatchRewardedAd = {
-                                        val todayEpoch = System.currentTimeMillis() / 86_400_000L
-                                        val remaining = RewardRules.MAX_DAILY_REWARDED_ADS -
-                                            RewardRules.effectiveAdsWatchedToday(profile, todayEpoch)
-                                        rewardedAdController.showRewardedAd(
-                                            activity = activity,
-                                            isSubscribed = profile.subscriptionActive,
-                                            remainingAdsToday = remaining,
-                                            onEarnedReward = { viewModel.recordRewardedAdEarned() },
-                                            onStatusMessage = { msg -> viewModel.showMessage(msg) }
-                                        )
+                                    onClaimDailyCheckIn = {
+                                        viewModel.claimDailyReward()
+                                        triggerButtonActionAd("daily_checkin_button_click")
                                     },
+                                    onClaimStepMilestone = {
+                                        viewModel.claimStepMilestone(it)
+                                        triggerButtonActionAd("step_milestone_button_click")
+                                    },
+                                    onClaimChallenge = {
+                                        viewModel.claimChallenge(it)
+                                        triggerButtonActionAd("challenge_claim_button_click")
+                                    },
+                                    onWatchRewardedAd = triggerWatchRewardedAd,
+                                    onTriggerActionAd = triggerButtonActionAd,
                                     onOpenProUpgrade = { showProUpgradeDialog = true },
-                                    onConvertCoinsToCash = { viewModel.convertCoinsToCash(it) },
+                                    onConvertCoinsToCash = {
+                                        viewModel.convertCoinsToCash(it)
+                                        triggerButtonActionAd("convert_confirm_button_click")
+                                    },
                                     onRequestPayout = { method, dest, amount, onDone ->
-                                        viewModel.requestPayout(method, dest, amount, onDone)
+                                        viewModel.requestPayout(method, dest, amount) {
+                                            onDone()
+                                            triggerButtonActionAd("withdraw_submit_button_click")
+                                        }
                                     }
                                 )
 
@@ -585,7 +642,14 @@ private fun AuthenticatedStepKingdomApp(
                                     profile = profile,
                                     sessions = sessions,
                                     achievements = achievements,
+                                    payoutRequests = payoutRequests,
                                     billingState = billingState,
+                                    onRequestPayout = { method, dest, amount, onDone ->
+                                        viewModel.requestPayout(method, dest, amount) {
+                                            onDone()
+                                            triggerButtonActionAd("withdraw_submit_button_click")
+                                        }
+                                    },
                                     onSubscribeMonthly = { billingManager.launchSubscriptionPurchase(activity, yearly = false) },
                                     onSubscribeYearly = { billingManager.launchSubscriptionPurchase(activity, yearly = true) },
                                     onRestoreSubscription = { billingManager.queryActiveSubscriptions(silent = false) },
@@ -628,17 +692,12 @@ private fun AuthenticatedStepKingdomApp(
                     )
                 }
 
-                // Modals (with natural-transition interstitial ads for Free users after capture or battle outcome)
+                // Modals (NO ads shown on Map territory capture or Battle dialogs)
                 captureCelebration?.let { data ->
                     TerritoryCapturedDialog(
                         data = data,
                         onDismiss = {
                             viewModel.dismissCaptureCelebration()
-                            interstitialAdController.showIfAvailable(
-                                activity = activity,
-                                isSubscribed = profile.subscriptionActive,
-                                transitionName = "territory_capture_complete"
-                            )
                         }
                     )
                 }
@@ -658,16 +717,42 @@ private fun AuthenticatedStepKingdomApp(
                     )
                 }
 
+                incomingBattleInvite?.let { invite ->
+                    IncomingBattleInviteDialog(
+                        battle = invite,
+                        onAccept = {
+                            viewModel.respondToBattle(invite.id, true)
+                        },
+                        onDecline = {
+                            viewModel.respondToBattle(invite.id, false)
+                        },
+                        onDismiss = {
+                            viewModel.dismissIncomingBattleInvite()
+                        }
+                    )
+                }
+
+                battleStartedModal?.let { startedBattle ->
+                    BattleStartedAnimationDialog(
+                        battle = startedBattle,
+                        currentUserId = currentUserId,
+                        onStartWalkingNow = {
+                            viewModel.dismissBattleStartedModal()
+                            selectedTab = AppTab.MAP
+                        },
+                        onViewBattleArena = {
+                            viewModel.dismissBattleStartedModal()
+                            arenaInitialSubTab = 1
+                            selectedTab = AppTab.ARENA
+                        }
+                    )
+                }
+
                 battleOutcomeModal?.let { outcome ->
                     BattleOutcomeDialog(
                         outcome = outcome,
                         onDismiss = {
                             viewModel.dismissBattleOutcomeModal()
-                            interstitialAdController.showIfAvailable(
-                                activity = activity,
-                                isSubscribed = profile.subscriptionActive,
-                                transitionName = "battle_outcome_dismissed"
-                            )
                         }
                     )
                 }

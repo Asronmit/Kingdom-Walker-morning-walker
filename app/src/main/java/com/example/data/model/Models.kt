@@ -106,24 +106,57 @@ data class PayoutRequest(
     @DocumentId val id: String = "",
     val userId: String = "",
     val userName: String = "",
+    val kingdomName: String = "",
     val userEmail: String? = null,
+    val upiId: String = "",
     val payoutMethod: String = "UPI",
     val payoutDestination: String = "",
-    val coinsRedeemed: Long = 100_000L,
-    val cashAmount: Double = 100.0,
+    val coinsRedeemed: Long = 1_000L,
+    val cashAmount: Double = 10.0,
     val currency: String = "INR",
     val status: String = "PENDING",
     val platform: String = "android",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
-)
+) {
+    val effectiveUpiId: String
+        get() = upiId.ifBlank { payoutDestination }
+
+    val isSuccessful: Boolean
+        get() = status.trim().uppercase() in setOf(
+            "PAID",
+            "COMPLETED",
+            "APPROVED",
+            "SUCCESS",
+            "SUCCESSFUL",
+            "WITHDRAWAL_SUCCESSFUL",
+            "WITHDRAWAL SUCCESSFUL",
+            "SENT",
+            "DONE"
+        )
+
+    val isDeclined: Boolean
+        get() = status.trim().uppercase() in setOf(
+            "REJECTED",
+            "DECLINED",
+            "FAILED",
+            "CANCELLED"
+        )
+
+    val displayStatusLabel: String
+        get() = when {
+            isSuccessful -> "Withdrawal Successful"
+            isDeclined -> "Withdrawal Declined"
+            else -> "Pending Admin Transfer"
+        }
+}
 
 @Keep
 @IgnoreExtraProperties
 data class RewardsFeatureConfig(
     val realMoneyWithdrawalsEnabled: Boolean = true,
-    val minWithdrawalCoins: Long = 100_000L,
-    val coinsPerInr: Long = 1_000L,
+    val minWithdrawalCoins: Long = 1_000L,
+    val coinsPerInr: Long = 100L,
     val dailyAdCap: Long = 10L,
     val coinsPerRewardedAd: Long = 15L,
     val noticeMessage: String = ""
@@ -137,12 +170,20 @@ data class StepMilestone(
 )
 
 object RewardRules {
-    // Sustainable developer-friendly economy:
-    // 1,000 Step Coins = ₹1.00; users can ONLY withdraw starting at 100,000 Coins (₹100.00).
-    const val COINS_PER_INR: Long = 1_000L
-    const val MIN_WITHDRAWAL_COINS: Long = 100_000L
-    const val MIN_COINS_TO_CONVERT: Long = 100_000L
-    const val MIN_PAYOUT_INR: Double = 100.0
+    // Unified Step -> Coin -> Cash Economy:
+    // 50,000 Steps = 10,000 Step Coins = ₹100.00
+    // 5,000 Steps  = 1,000 Step Coins  = ₹10.00 (Minimum UPI withdrawal)
+    // 500 Steps    = 100 Step Coins    = ₹1.00
+    // 5 Steps      = 1 Step Coin       = ₹0.01
+    const val STEPS_PER_COIN: Long = 5L
+    const val STEPS_PER_INR: Long = 500L
+    const val COINS_PER_INR: Long = 100L
+    const val TARGET_STEPS_FOR_100_INR: Long = 50_000L
+    const val TARGET_COINS_FOR_100_INR: Long = 10_000L
+    const val MIN_WITHDRAWAL_COINS: Long = 1_000L
+    const val MIN_WITHDRAWAL_STEPS: Long = 5_000L
+    const val MIN_COINS_TO_CONVERT: Long = 1_000L
+    const val MIN_PAYOUT_INR: Double = 10.0
 
     // Watch & Earn Rewarded Ads cap (Free users only)
     const val MAX_DAILY_REWARDED_ADS: Int = 10
@@ -159,11 +200,19 @@ object RewardRules {
         else -> 100L
     }
 
+    fun stepsToCoins(steps: Long): Long = (steps.coerceAtLeast(0L) / STEPS_PER_COIN)
+
+    fun stepsToInr(steps: Long): Double = steps.coerceAtLeast(0L).toDouble() / STEPS_PER_INR.toDouble()
+
+    fun coinsToSteps(coins: Long): Long = coins.coerceAtLeast(0L) * STEPS_PER_COIN
+
+    fun inrToSteps(amountInr: Double): Long = (amountInr.coerceAtLeast(0.0) * STEPS_PER_INR.toDouble()).roundToInt().toLong()
+
     fun coinsToInr(coins: Long): Double = coins.toDouble() / COINS_PER_INR.toDouble()
 
-    fun inrToCoins(amountInr: Double): Long = (amountInr * COINS_PER_INR.toDouble()).toLong()
+    fun inrToCoins(amountInr: Double): Long = (amountInr * COINS_PER_INR.toDouble()).roundToInt().toLong()
 
-    /** Total live wallet value in INR (converted cash balance + current Step Coins value at 1,000 Coins = ₹1.00). */
+    /** Total live wallet value in INR (converted cash balance + current Step Coins value at 10,000 Coins / 50,000 Steps = ₹100.00). */
     fun totalWalletInr(profile: UserProfile): Double =
         profile.cashBalance + coinsToInr(profile.coins)
 
@@ -183,12 +232,12 @@ object RewardRules {
         }
     }
 
-    // Challenging daily step milestones with sustainable coin rewards
+    // Proportional step milestones scaled to 50,000 steps = ₹100.00 (5k = ₹10, 10k = ₹20, 25k = ₹50, 50k = ₹100)
     fun dailyStepMilestones(): List<StepMilestone> = listOf(
-        StepMilestone("steps_5000", "Bronze Stride", 5_000L, 20L),
-        StepMilestone("steps_10000", "Silver March", 10_000L, 45L),
-        StepMilestone("steps_15000", "Gold Conqueror", 15_000L, 80L),
-        StepMilestone("steps_25000", "Royal Marathon", 25_000L, 150L)
+        StepMilestone("steps_5000", "Bronze Stride (₹10 Walk)", 5_000L, 50L),
+        StepMilestone("steps_10000", "Silver March (₹20 Walk)", 10_000L, 100L),
+        StepMilestone("steps_25000", "Gold Conqueror (₹50 Walk)", 25_000L, 250L),
+        StepMilestone("steps_50000", "Royal Legend (₹100 Walk)", 50_000L, 500L)
     )
 }
 
@@ -229,6 +278,7 @@ data class Kingdom(
 data class Territory(
     @DocumentId val id: String = "",
     val ownerId: String = "",
+    val ownerDisplayName: String = "",
     val kingdomId: String = "",
     val kingdomName: String = "",
     val ownerLevel: Long = 1L,

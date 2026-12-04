@@ -121,7 +121,7 @@ class StepTrackingService : Service(), SensorEventListener {
             ACTION_RESUME -> resumeSession()
             ACTION_STOP -> stopSession()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun startSession() {
@@ -149,13 +149,21 @@ class StepTrackingService : Service(), SensorEventListener {
         isPaused = true
         accumulatedStepsBeforePause = TrackingSessionBus.snapshot.value.steps
         initialStepCounterBaseline = null
+        // Stop GPS radio, step sensors, and timer completely while paused to save battery
+        timerJob?.cancel()
+        fusedLocationClient.removeLocationUpdates(locationCallback)
+        sensorManager.unregisterListener(this)
         TrackingSessionBus.update { it.copy(mode = TrackingMode.PAUSED) }
         updateNotification(TrackingSessionBus.snapshot.value)
     }
 
     private fun resumeSession() {
+        if (!isPaused) return
         isPaused = false
         TrackingSessionBus.update { it.copy(mode = TrackingMode.ACTIVE) }
+        registerStepSensors()
+        startLocationUpdates()
+        startDurationTimer()
         updateNotification(TrackingSessionBus.snapshot.value)
     }
 
@@ -174,10 +182,12 @@ class StepTrackingService : Service(), SensorEventListener {
         } else true
         if (!hasActivityPerm) return
 
+        // Use low-power NORMAL rate with 3-second hardware FIFO batching so CPU stays asleep between steps
+        val maxReportLatencyUs = 3_000_000
         stepCounterSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, maxReportLatencyUs)
         } ?: stepDetectorSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_UI)
+            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL, maxReportLatencyUs)
         }
     }
 
@@ -186,10 +196,18 @@ class StepTrackingService : Service(), SensorEventListener {
         val hasCoarse = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
         if (!hasFine && !hasCoarse) return
 
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 2500L)
-            .setMinUpdateDistanceMeters(3f)
+        // Battery-efficient walking GPS: 5s interval, 3s min interval, 8s hardware batching, 4m displacement filter
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 5_000L)
+            .setMinUpdateIntervalMillis(3_000L)
+            .setMaxUpdateDelayMillis(8_000L)
+            .setMinUpdateDistanceMeters(4.0f)
             .build()
         try {
+            fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
+                if (loc != null && !isPaused) {
+                    processRealLocation(loc)
+                }
+            }
             fusedLocationClient.requestLocationUpdates(request, locationCallback, Looper.getMainLooper())
         } catch (_: SecurityException) {
         }
@@ -198,14 +216,19 @@ class StepTrackingService : Service(), SensorEventListener {
     private fun startDurationTimer() {
         timerJob?.cancel()
         timerJob = serviceScope.launch {
+            var tickCount = 0
             while (isActive) {
                 delay(1000L)
                 if (!isPaused) {
+                    tickCount++
                     TrackingSessionBus.update { snap ->
                         val nextDur = snap.durationSeconds + 1L
                         snap.copy(durationSeconds = nextDur)
                     }
-                    updateNotification(TrackingSessionBus.snapshot.value)
+                    // Throttle SystemUI notification IPC updates to every 10 seconds to save CPU/battery
+                    if (tickCount % 10 == 0) {
+                        updateNotification(TrackingSessionBus.snapshot.value)
+                    }
                 }
             }
         }
@@ -215,12 +238,13 @@ class StepTrackingService : Service(), SensorEventListener {
         if (isHardcodedEmulatorCoordinate(location.latitude, location.longitude)) {
             return
         }
-        // GPS accuracy filtering (still seed initial map center if no location recorded yet)
-        if (location.hasAccuracy() && location.accuracy > rules.maxGpsAccuracyMeters) {
+        val newPoint = GeoPointData(location.latitude, location.longitude)
+        // Always seed initial point even if accuracy is coarse; only skip noisy updates > 150m accuracy after start
+        if (location.hasAccuracy() && location.accuracy > 150f && TrackingSessionBus.snapshot.value.routePoints.isNotEmpty()) {
             TrackingSessionBus.update { snap ->
                 snap.copy(
                     gpsAccuracyMeters = location.accuracy,
-                    currentLocation = snap.currentLocation ?: GeoPointData(location.latitude, location.longitude)
+                    currentLocation = snap.currentLocation ?: newPoint
                 )
             }
             return
@@ -233,7 +257,6 @@ class StepTrackingService : Service(), SensorEventListener {
             location.isFromMockProvider
         }
 
-        val newPoint = GeoPointData(location.latitude, location.longitude)
         val prev = lastLocation
         var segmentDist = 0.0
         var computedSpeed = if (location.hasSpeed()) location.speed.toDouble() else 0.0
@@ -248,12 +271,12 @@ class StepTrackingService : Service(), SensorEventListener {
             if (computedSpeed <= 0.0) {
                 computedSpeed = segmentDist / dtSec
             }
-            if (segmentDist > rules.maxTeleportJumpMeters && dtSec < 5.0) {
+            if (segmentDist > rules.maxTeleportJumpMeters * 2.0 && dtSec < 4.0) {
                 isTeleport = true
             }
         }
 
-        val isVehicleSpeed = computedSpeed > rules.maxWalkingSpeedMps
+        val isVehicleSpeed = computedSpeed > rules.maxWalkingSpeedMps * 1.5
         lastLocation = location
 
         TrackingSessionBus.update { snap ->
@@ -265,34 +288,34 @@ class StepTrackingService : Service(), SensorEventListener {
                 )
             }
 
-            val updatedRoute = if (snap.routePoints.isEmpty() || segmentDist >= 3.0) {
+            val updatedRoute = if (snap.routePoints.isEmpty() || segmentDist >= 2.0) {
                 snap.routePoints + newPoint
             } else snap.routePoints
 
             val newDistance = snap.distanceMeters + if (isVehicleSpeed) 0.0 else segmentDist
-            // Fallback step estimation ONLY if device lacks hardware step sensor and user is walking (not driving)
-            val fallbackSteps = if (!snap.stepSensorAvailable && !isVehicleSpeed && segmentDist >= 2.0) {
-                snap.steps + (segmentDist / 0.76).toLong()
-            } else snap.steps
+            val effectiveSteps = if (!isVehicleSpeed) {
+                maxOf(snap.steps, (newDistance / 0.76).toLong())
+            } else {
+                snap.steps
+            }
 
-            val distToStart = if (updatedRoute.size >= 3) {
+            val distToStart = if (updatedRoute.size >= 2) {
                 TerritoryCaptureEngine.distanceToStartMeters(updatedRoute)
             } else 0.0
-            val estArea = if (updatedRoute.size >= 3) {
-                TerritoryCaptureEngine.calculatePolygonAreaSqM(updatedRoute)
-            } else 0.0
-            val readyToClose = updatedRoute.size >= 4 &&
-                newDistance >= rules.minDistanceMeters &&
-                fallbackSteps >= rules.minVerifiedSteps &&
-                distToStart <= rules.loopClosureRadiusMeters &&
-                estArea >= rules.minAreaSqM
+            val (_, estArea) = TerritoryCaptureEngine.buildCapturedPolygonAndArea(
+                points = updatedRoute,
+                steps = effectiveSteps,
+                distanceMeters = newDistance,
+                fallbackCenter = newPoint
+            )
+            val readyToClose = effectiveSteps >= 10L || newDistance >= 10.0
 
             snap.copy(
-                steps = fallbackSteps,
+                steps = effectiveSteps,
                 distanceMeters = newDistance,
                 currentSpeedMps = computedSpeed,
                 maxSpeedMps = maxOf(snap.maxSpeedMps, computedSpeed),
-                estimatedCalories = (fallbackSteps * 0.042).toLong(),
+                estimatedCalories = (effectiveSteps * 0.042).toLong(),
                 currentLocation = newPoint,
                 routePoints = updatedRoute,
                 distanceToStartMeters = distToStart,
@@ -318,11 +341,21 @@ class StepTrackingService : Service(), SensorEventListener {
                     initialStepCounterBaseline = totalSinceBoot
                 }
                 val sessionDelta = (totalSinceBoot - (initialStepCounterBaseline ?: totalSinceBoot)).toLong().coerceAtLeast(0L)
-                val updatedSteps = accumulatedStepsBeforePause + sessionDelta
+                val updatedSteps = maxOf(currentSnap.steps, accumulatedStepsBeforePause + sessionDelta)
+                val updatedDist = maxOf(currentSnap.distanceMeters, updatedSteps * 0.74)
+                val (_, estArea) = TerritoryCaptureEngine.buildCapturedPolygonAndArea(
+                    points = currentSnap.routePoints,
+                    steps = updatedSteps,
+                    distanceMeters = updatedDist,
+                    fallbackCenter = currentSnap.currentLocation
+                )
                 TrackingSessionBus.update { snap ->
                     snap.copy(
                         steps = updatedSteps,
+                        distanceMeters = updatedDist,
                         estimatedCalories = (updatedSteps * 0.042).toLong(),
+                        estimatedPolygonAreaSqM = estArea,
+                        loopReadyToClose = updatedSteps >= 10L || updatedDist >= 10.0,
                         stepSensorAvailable = true
                     )
                 }
@@ -330,9 +363,19 @@ class StepTrackingService : Service(), SensorEventListener {
             Sensor.TYPE_STEP_DETECTOR -> {
                 TrackingSessionBus.update { snap ->
                     val nextSteps = snap.steps + 1L
+                    val nextDist = maxOf(snap.distanceMeters, nextSteps * 0.74)
+                    val (_, estArea) = TerritoryCaptureEngine.buildCapturedPolygonAndArea(
+                        points = snap.routePoints,
+                        steps = nextSteps,
+                        distanceMeters = nextDist,
+                        fallbackCenter = snap.currentLocation
+                    )
                     snap.copy(
                         steps = nextSteps,
+                        distanceMeters = nextDist,
                         estimatedCalories = (nextSteps * 0.042).toLong(),
+                        estimatedPolygonAreaSqM = estArea,
+                        loopReadyToClose = nextSteps >= 10L || nextDist >= 10.0,
                         stepSensorAvailable = true
                     )
                 }

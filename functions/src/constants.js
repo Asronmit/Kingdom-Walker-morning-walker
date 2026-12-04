@@ -1,15 +1,15 @@
 "use strict";
 
 const DEFAULT_REWARDS_CONFIG = Object.freeze({
-  // Real-money conversions and withdrawals stay disabled until backend is deployed and audited.
-  realMoneyWithdrawalsEnabled: false,
-  minWithdrawalCoins: 100000,
-  coinsPerInr: 1000,
+  realMoneyWithdrawalsEnabled: true,
+  minWithdrawalCoins: 1000,
+  coinsPerInr: 100,
+  stepsPerCoin: 5,
+  stepsPerInr: 500,
   dailyAdCap: 10,
   coinsPerRewardedAd: 15,
-  adCooldownMillis: 15000,
-  noticeMessage:
-    "Real-money conversions and withdrawals are disabled until the secure backend is deployed and verified.",
+  adCooldownMillis: 10000,
+  noticeMessage: "",
 });
 
 const DAILY_CHECKIN_REWARDS = Object.freeze([
@@ -23,10 +23,10 @@ const DAILY_CHECKIN_REWARDS = Object.freeze([
 ]);
 
 const STEP_MILESTONES = Object.freeze({
-  steps_5000: { id: "steps_5000", title: "5,000 Steps Milestone", targetSteps: 5000, coins: 20, xp: 60 },
-  steps_10000: { id: "steps_10000", title: "10,000 Steps Milestone", targetSteps: 10000, coins: 45, xp: 120 },
-  steps_15000: { id: "steps_15000", title: "15,000 Steps Milestone", targetSteps: 15000, coins: 80, xp: 200 },
-  steps_25000: { id: "steps_25000", title: "25,000 Steps Milestone", targetSteps: 25000, coins: 150, xp: 350 },
+  steps_5000: { id: "steps_5000", title: "5,000 Steps Milestone", targetSteps: 5000, coins: 50, xp: 60 },
+  steps_10000: { id: "steps_10000", title: "10,000 Steps Milestone", targetSteps: 10000, coins: 100, xp: 120 },
+  steps_25000: { id: "steps_25000", title: "25,000 Steps Milestone", targetSteps: 25000, coins: 250, xp: 350 },
+  steps_50000: { id: "steps_50000", title: "50,000 Steps Milestone", targetSteps: 50000, coins: 500, xp: 700 },
 });
 
 const SUBSCRIPTION_PRODUCTS = Object.freeze({
